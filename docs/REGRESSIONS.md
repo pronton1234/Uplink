@@ -1809,3 +1809,35 @@ is the whole point of the button.
 not only the one that motivated the removal. The doorbell was deleted for being
 unreliable in a car — where it was never needed — and that quietly took the desk
 with it.
+
+## The control channel read before the connection was ready, 2026-09-07
+
+Reported as: pressing the button on the phone works sometimes and not others,
+and the Mac has to be started by hand. The phone's log showed exactly that shape
+— the same command succeeding at 23:54, failing repeatedly around 00:57, and
+succeeding again at 01:01 — with twenty failed join attempts in between against
+a Mac that had never been asked to host.
+
+`accept` called `connection.receive` immediately after `connection.start`,
+before the connection had reached `.ready`. A read armed against a connection
+that is not ready yet is not owed a delivery, so the byte arrived, the
+connection was accepted, and the command was **never seen**. When the connection
+happened to become ready quickly enough it worked — which is precisely why it
+looked intermittent rather than broken.
+
+Reading now waits for `.ready`, and both failure paths say so: a read error and
+a byte that is not a command were previously indistinguishable from silence.
+
+Two other things made this harder than it needed to be, and are fixed alongside:
+
+- **Bonjour was the only route.** Discovery races a timeout, and on iOS it needs
+  Local Network permission whose denial is silent. The Mac now also listens on a
+  fixed port, and the phone races three routes — the hosted gateway, the address
+  that last worked, and Bonjour — taking whichever answers first. The first two
+  need no discovery and no permission.
+- **The browse's own state was never observed**, so a denial and an absent Mac
+  produced the same bare timeout.
+
+**Rule this encodes.** Arming a read on a connection that has not signalled
+ready is a race, not a shortcut — and a race that usually wins is worse than one
+that always loses, because it presents as unreliability rather than as a bug.

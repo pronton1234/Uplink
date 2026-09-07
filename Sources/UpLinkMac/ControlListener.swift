@@ -80,13 +80,45 @@ final class ControlListener: NSObject, @unchecked Sendable {
     }
 
     private func accept(_ connection: NWConnection) {
+        // READ ONLY ONCE THE CONNECTION IS READY, and this is why the channel
+        // was intermittent.
+        //
+        // `receive` was called immediately after `start`, before the connection
+        // had finished coming up. Network.framework does not owe you a delivery
+        // for a read armed against a connection that is not ready yet, so the
+        // byte arrived, the connection was accepted, and the command was simply
+        // never seen. Sometimes it was ready quickly enough and it worked —
+        // which is exactly the shape reported: it works, then it does not.
+        connection.stateUpdateHandler = { [weak self] state in
+            guard let self else { return }
+            switch state {
+            case .ready:
+                self.read(from: connection)
+            case .failed, .cancelled:
+                connection.cancel()
+            default:
+                break
+            }
+        }
         connection.start(queue: queue)
-        // One byte, once. Anything longer is refused rather than read in a
-        // loop: a control channel that will keep reading is a data path with
-        // extra steps.
-        connection.receive(minimumIncompleteLength: 1, maximumLength: 1) { [weak self] data, _, _, _ in
+    }
+
+    /// One byte, once.
+    ///
+    /// Anything longer is refused rather than read in a loop: a control channel
+    /// that keeps reading is a data path with extra steps.
+    private func read(from connection: NWConnection) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 1) { [weak self] data, _, _, error in
             defer { connection.cancel() }
-            guard let self, let data, let command = ControlCommand.decode(data) else { return }
+            guard let self else { return }
+            if let error {
+                self.log.error("control: read failed — \(error.localizedDescription, privacy: .public)")
+                return
+            }
+            guard let data, let command = ControlCommand.decode(data) else {
+                self.log.error("control: refused a write that was not a command")
+                return
+            }
             self.log.error("control: \(String(describing: command), privacy: .public)")
             let handler = self.onCommand
             Task { @MainActor in handler(command) }

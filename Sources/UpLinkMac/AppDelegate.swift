@@ -127,6 +127,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 accessPointStoppedByUser = false
                 logAccessPoint.error("the phone asked us to host")
                 hostAccessPointIfNeeded()
+
+            case .lowerAccessPoint:
+                guard accessPointIsUp else { return }
+
+                // REFUSED WHEN THERE IS NOWHERE TO GO BACK TO, which is the one
+                // condition the old Bluetooth version skipped.
+                //
+                // It called the toggle directly, bypassing this test, so a
+                // stray lower in a car took the access point down and left the
+                // Mac with no network and the phone no way back in. Here the
+                // answer is simply to keep hosting: an idle access point costs
+                // nothing when there is no network it is displacing.
+                guard macHasAnotherNetwork() || hadAnotherNetworkBeforeHosting else {
+                    logAccessPoint.error("asked to stop hosting, but there is no network to return to")
+                    return
+                }
+                logAccessPoint.error("the phone asked us to stop hosting")
+                toggleAccessPoint()
             }
         }
         control.start()

@@ -441,17 +441,35 @@ final class BridgeController {
         manager?.connection.stopVPNTunnel()
         state = .idle
 
-        // Give the Mac its own Wi-Fi back.
+        // ASK BEFORE LEAVING, and this order is the whole trick.
         //
-        // Sent over Bluetooth rather than the bridge, deliberately: the bridge
-        // is being torn down as this runs, so a message down it would race the
-        // teardown and lose. The doorbell is still there either way.
+        // The hosted network is the only path to the Mac while it is hosting,
+        // so leaving first would throw away the route the message needs. The
+        // tunnel is already stopped by here — that is a separate path and does
+        // not carry this — but the phone is still associated, which is what
+        // matters.
         //
-        // AND LEAVE THE NETWORK. Without this the phone stays joined to an
-        // access point with nothing behind it: no internet, no bridge, and
-        // nothing on screen explaining why. Stop has to give the phone its own
-        // connectivity back, not just end the session.
-        AccessPointJoin.leave()
+        // Held open with a background task, because iOS suspends a backgrounded
+        // app within seconds and that is exactly when Turn Off is pressed and
+        // the phone put down. The previous version was fire-and-forget and the
+        // request frequently never left.
+        let task = UIApplication.shared.beginBackgroundTask(withName: "uplink.lower")
+        Task { [macControl, diagnostics] in
+            let asked = await macControl.send(.lowerAccessPoint)
+            diagnostics.write(asked
+                ? "control: asked the Mac to stop hosting"
+                : "control: could not reach the Mac to stop it — its own guard will")
+
+            // ONLY NOW. Leaving is what takes the path away, so it happens
+            // after the request has either landed or given up.
+            //
+            // Without it the phone stays joined to an access point with nothing
+            // behind it: no internet, no bridge, and nothing on screen saying
+            // why. Stop has to give the phone its connectivity back, not merely
+            // end the session.
+            AccessPointJoin.leave()
+            UIApplication.shared.endBackgroundTask(task)
+        }
     }
 
     /// Asks the extension what it is actually observing.

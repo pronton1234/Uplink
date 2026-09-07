@@ -34,6 +34,15 @@ struct ControlChannelTests {
         #expect(ControlCommand.decode(Data([0xFF])) == nil)
     }
 
+    // Raise and lower are opposites travelling the same one-byte channel, so a
+    // collision between them would not fail — it would silently do the wrong
+    // one, which is far worse than not working.
+    @Test("Every command has a distinct byte")
+    func commandsAreDistinct() {
+        let bytes = ControlCommand.allCases.map(\.rawValue)
+        #expect(Set(bytes).count == bytes.count)
+    }
+
     // Two services pointing in opposite directions must not share a type, or a
     // device can discover and answer itself.
     @Test("The control service is distinct from the session service")

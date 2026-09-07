@@ -22,6 +22,13 @@ public enum ControlCommand: UInt8, Sendable, CaseIterable, Equatable {
 
     /// Start hosting the access point.
     case raiseAccessPoint = 0x01
+    /// Stop hosting and give the Mac its own network back.
+    ///
+    /// The mirror of `raiseAccessPoint`, and it travels the same way — but it
+    /// has to be sent while the phone is still ON the hosted network, because
+    /// that network is the path. Leaving first would throw away the only route
+    /// the message has.
+    case lowerAccessPoint = 0x02
 
     public var encoded: Data { Data([rawValue]) }
 

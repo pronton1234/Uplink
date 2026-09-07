@@ -111,8 +111,6 @@ final class BridgeController {
     /// a cable, which is exactly what this bearer removes — so anything worth
     /// knowing after the fact has to go here instead.
     private let diagnostics = PhoneDiagnosticLog.shared
-    /// The Bluetooth doorbell. See ``AccessPointRemote``.
-    private let remote = AccessPointRemote()
 
     private var manager: NETunnelProviderManager?
     private let store = PairedDeviceStore()
@@ -340,15 +338,6 @@ final class BridgeController {
             // This is the step that makes the whole thing one tap. Without it
             // the user joins the network by hand in Settings first, which is
             // the friction the product exists to remove.
-            // RING THE DOORBELL FIRST. The Mac may not be hosting yet, and if it
-            // is not, no amount of joining will find a network. This is the one
-            // request that cannot travel over the access point, because the
-            // access point is what it is asking for.
-            let delivered = await remote.send(.raiseAccessPoint)
-            diagnostics.write(delivered
-                ? "remote: asked the Mac to start its network"
-                : "remote: no Mac answered over Bluetooth — trying the network anyway")
-
             if let password = networkPassword {
                 do {
                     // Retried, because raising takes several seconds: measured
@@ -356,7 +345,17 @@ final class BridgeController {
                     // helper was asked. A single attempt lands in that gap and
                     // fails with "no network name matched", which reads as a
                     // wrong password and is not one.
-                    try await joinWithRetry(passphrase: password, attempts: delivered ? 8 : 2)
+                    // PATIENT, because nothing else can hurry the Mac now.
+                    //
+                    // This used to be `delivered ? 8 : 2`, keyed on whether a
+                    // Bluetooth command had reached the Mac. With no doorbell
+                    // the phone cannot make the Mac raise at all, so Turn On
+                    // has to outlast the Mac noticing for itself: roughly
+                    // twenty to thirty seconds to decide it is alone, plus ten
+                    // for the access point to appear. The old no-doorbell path
+                    // allowed two attempts — about four seconds — and would
+                    // have failed almost every time.
+                    try await joinWithRetry(passphrase: password, attempts: 20)
                     diagnostics.write("join: OK (prefix \(AccessPointCredentials.ssidPrefix))")
                 } catch {
                     // Written where it can be read back. A join that fails
@@ -425,19 +424,6 @@ final class BridgeController {
         // is being torn down as this runs, so a message down it would race the
         // teardown and lose. The doorbell is still there either way.
         //
-        // Held open while it goes out. This used to be fire-and-forget, and
-        // iOS suspends a backgrounded app within seconds — which is exactly
-        // when Stop is pressed and the user puts the phone down. The command
-        // never left, the Mac kept hosting, and Stop appeared to do nothing.
-        let task = UIApplication.shared.beginBackgroundTask(withName: "uplink.lower")
-        Task { [remote, diagnostics] in
-            let delivered = await remote.send(.lowerAccessPoint)
-            diagnostics.write(delivered
-                ? "leave: told the Mac to stop hosting"
-                : "leave: could NOT reach the Mac over Bluetooth — it may still be hosting")
-            UIApplication.shared.endBackgroundTask(task)
-        }
-
         // AND LEAVE THE NETWORK. Without this the phone stays joined to an
         // access point with nothing behind it: no internet, no bridge, and
         // nothing on screen explaining why. Stop has to give the phone its own

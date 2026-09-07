@@ -23,7 +23,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private let model = MenuBarModel()
     private let accessPoint = AccessPointHost()
-    private var beacon: AccessPointBeacon?
     /// Last known access-point state, refreshed off the main thread. The menu
     /// is rebuilt on every open, and asking the helper synchronously there
     /// would block the menu on an XPC round trip.
@@ -128,7 +127,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
 
-        startBeaconUnlessItCrashedLastTime()
 
         // THE FAILSAFE, and it is what makes the car work.
         //
@@ -177,83 +175,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// Starts the Bluetooth doorbell, at most once per build if it aborts.
-    ///
-    /// **A TCC abort cannot be caught.** Creating a `CBPeripheralManager` here
-    /// once killed the process at launch — SIGABRT, "must contain an
-    /// NSBluetoothAlwaysUsageDescription key" — with that key present in the
-    /// installed Info.plist, the signature valid, nothing for `tccutil` to
-    /// reset, and a clean reinstall making no difference. Whatever the cause,
-    /// the failure mode is fatal and silent, and an app that dies at launch has
-    /// no menu bar, hosts nothing, and announces no peer: every symptom then
-    /// looks like a bridge fault. An hour was spent there.
-    ///
-    /// So the attempt is recorded before it is made and confirmed after it
-    /// succeeds. A build that crashed on its last attempt does not try again —
-    /// the doorbell is lost, which costs "start the Mac from the phone", and
-    /// the app runs, which costs nothing. One crash is a fact to investigate;
-    /// a crash loop is a machine that cannot be used.
-    private func startBeaconUnlessItCrashedLastTime() {
-        let defaults = UserDefaults.standard
-        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"
-
-        if defaults.string(forKey: "UpLinkBeaconAttempted") == build,
-           defaults.string(forKey: "UpLinkBeaconSurvived") != build {
-            logAccessPoint.error("beacon aborted on its last attempt in this build — not retrying")
-            return
-        }
-
-        // Written and flushed BEFORE the risky call, because the process may
-        // not survive to write anything afterwards.
-        defaults.set(build, forKey: "UpLinkBeaconAttempted")
-        defaults.removeObject(forKey: "UpLinkBeaconSurvived")
-        CFPreferencesAppSynchronize(kCFPreferencesCurrentApplication)
-
-        startBeacon()
-
-        // Reaching here means CoreBluetooth was constructed without aborting.
-        defaults.set(build, forKey: "UpLinkBeaconSurvived")
-        CFPreferencesAppSynchronize(kCFPreferencesCurrentApplication)
-    }
-
-
-    // MARK: The doorbell
-
-    /// Publishes the Bluetooth control channel the phone uses to start us.
-    ///
-    /// This is what makes the whole thing work from the phone alone. Everything
-    /// else the phone needs travels over the access point, and the access point
-    /// is the one thing that cannot be asked for that way.
-    private func startBeacon() {
-        let beacon = AccessPointBeacon(
-            onCommand: { [weak self] command in
-                guard let self else { return }
-                switch command {
-                case .raiseAccessPoint:
-                    // Clears an earlier Stop: the phone asking is unambiguously
-                    // "host again", and refusing on the strength of a switch
-                    // flipped hours ago would be the wrong kind of loyalty.
-                    accessPointStoppedByUser = false
-                    hostAccessPointIfNeeded()
-                case .lowerAccessPoint:
-                    guard accessPointIsUp else { return }
-                    toggleAccessPoint()
-                }
-            },
-            accessPointIsUp: { TransportParameters.hostedNetworkAddress() != nil }
-        )
-        beacon.start()
-        self.beacon = beacon
-
-    }
-
     // MARK: The access point
 
-    /// Brings the network up unless the user switched it off by hand.
-    ///
-    /// Deliberately not the same thing as `toggleAccessPoint`: this one never
-    /// takes the radio back from a user who asked for it, which is the
-    /// difference between a product that heals itself and one that fights you.
     /// Whether this Mac has some network of its own besides the one it hosts.
     ///
     /// Decides whether hosting costs the user anything. At a desk it does — the
@@ -381,6 +304,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// Brings the network up unless the user switched it off by hand.
+    ///
+    /// Deliberately not the same thing as `toggleAccessPoint`: this one never
+    /// takes the radio back from a user who asked for it, which is the
+    /// difference between a product that heals itself and one that fights you.
     private func hostAccessPointIfNeeded() {
         guard !accessPointStoppedByUser, !accessPointBusy else { return }
         // NEVER while a session is live. Raising re-applies the Internet

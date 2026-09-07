@@ -34,6 +34,10 @@ struct ContentView: View {
                     Spacer(minLength: 12)
                     StatusDial(state: controller.state)
                     StatusCaption(state: controller.state)
+                    StartProgressBanner(
+                        step: controller.startStep, outcome: controller.macOutcome
+                    )
+                    .animation(.easeInOut(duration: 0.25), value: controller.startStep)
                     Spacer(minLength: 0)
                     primaryControl
                     peerSection
@@ -115,6 +119,11 @@ struct ContentView: View {
     @ViewBuilder
     private var primaryControl: some View {
         let control = controller.control
+        // Busy only ever disables *starting*. Turn Off has to stay live: the
+        // phone re-asks the Mac on its own for as long as it is waiting, and a
+        // button that went dead for forty seconds at a time during that would
+        // be a worse bug than the one this fixes.
+        let busy = controller.startStep.isBusy && control.switchesOn
         let button = Button(role: control.isDestructive ? .destructive : nil) {
             if control.switchesOn {
                 Task { await controller.startBridge() }
@@ -122,11 +131,22 @@ struct ContentView: View {
                 controller.disconnect()
             }
         } label: {
-            Text(control.label)
-                .font(.headline)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 6)
+            // THE TAP HAS TO BE VISIBLE ON THE BUTTON ITSELF.
+            //
+            // Starting takes tens of seconds — reaching the Mac, then joining
+            // the network it raises — and the button used to sit there
+            // unchanged for all of it. So it was pressed repeatedly, which is
+            // what a button that has not reacted invites. The spinner is the
+            // whole point; the banner above says which step.
+            HStack(spacing: 8) {
+                if busy { ProgressView().tint(.white) }
+                Text(busy ? "Connecting…" : control.label)
+            }
+            .font(.headline)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 6)
         }
+        .disabled(busy)
         // The ONLY thing branched on here is styling. The label and the action
         // both come from `PhoneControl`, so they cannot drift apart — one
         // action acquiring three different labels across three duplicated
@@ -174,6 +194,70 @@ struct ContentView: View {
                     .font(.footnote.weight(.semibold))
                     .padding(.top, 2)
             }
+        }
+    }
+}
+
+
+/// Says which step a tap is on, while it is on it.
+///
+/// **The absence of this is what made the button feel broken.** Between the tap
+/// and anything appearing on the dial there are two slow steps — reaching the
+/// Mac over the network they share, then joining the network the Mac raises,
+/// which together can run past forty seconds. With nothing named and nothing
+/// moving, the only reasonable read was that the tap had not registered.
+///
+/// It also reports the one distinction that matters afterwards: whether the Mac
+/// took the request. Silence is not a failure — in a car the Mac has no network
+/// to be reached on and is already hosting unasked — so it is worded as
+/// information, not as an error.
+struct StartProgressBanner: View {
+
+    let step: BridgeController.StartStep
+    let outcome: ControlOutcome?
+
+    var body: some View {
+        if let text {
+            HStack(spacing: 10) {
+                if step.isBusy {
+                    ProgressView().tint(.white)
+                } else {
+                    Image(systemName: outcome == .delivered ? "checkmark.circle" : "info.circle")
+                }
+                Text(text)
+                    .font(.footnote)
+                    .multilineTextAlignment(.leading)
+                Spacer(minLength: 0)
+            }
+            .foregroundStyle(.white.opacity(0.85))
+            .padding(.vertical, 10)
+            .padding(.horizontal, 14)
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
+            .padding(.horizontal, 24)
+            .transition(.opacity)
+        }
+    }
+
+    private var text: String? {
+        switch step {
+        case .askingMac:
+            "Asking your Mac to start its network…"
+        case .joiningNetwork:
+            // Worded from the ACTUAL outcome, because the three of them ask
+            // different things of the person holding the phone: nothing, wait,
+            // or go and change a setting.
+            switch outcome {
+            case .delivered:
+                "Your Mac got the request. Joining its network…"
+            case .noSharedNetwork, .none:
+                "Your phone isn't on your Mac's Wi-Fi, so it can't ask it directly. Your Mac starts its own network when it has no internet — about 30 seconds."
+            case .noAnswer:
+                "Nothing answered on this Wi-Fi. If your Mac is already hosting this is fine — otherwise check Settings › UpLink › Local Network."
+            }
+        case .startingTunnel:
+            "Starting the bridge…"
+        case .idle:
+            nil
         }
     }
 }

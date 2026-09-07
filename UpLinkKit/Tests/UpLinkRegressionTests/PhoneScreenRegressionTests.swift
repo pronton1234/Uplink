@@ -162,3 +162,52 @@ struct NoSharedNetworkRegressionTests {
         #expect(screen.controls.contains(.tryAgain))
     }
 }
+
+/// The Wi-Fi radio is the floor the product stands on, and no doorbell can
+/// remove it: `NEHotspotConfiguration` is how the phone joins the network the
+/// Mac raises, and that is the path every byte of the bridge travels. With the
+/// radio off, a Mac that hosted would be broadcasting a network this phone
+/// physically cannot join.
+@Suite("Regression: the one switch nothing can work around")
+struct WiFiSwitchRegressionTests {
+
+    @Test("no shared network offers a way to the Wi-Fi switch")
+    func offersTheSwitch() {
+        let screen = PhoneScreenResolver.screen(condition: .listening, reach: .noSharedNetwork)
+        #expect(screen.controls.first == .openWiFiSettings)
+        // And still lets the user ask again, or stop.
+        #expect(screen.controls.contains(.tryAgain))
+        #expect(screen.controls.contains(.turnOff))
+    }
+
+    /// It must say WHY, because "turn Wi-Fi on" reads as busywork otherwise —
+    /// the user is not being asked to join anything.
+    @Test("and says why the radio is needed, not just that it is")
+    func saysWhy() {
+        let screen = PhoneScreenResolver.screen(condition: .listening, reach: .noSharedNetwork)
+        let detail = (screen.detail ?? "").lowercased()
+        #expect(detail.contains("doesn't need to be joined"))
+        #expect(detail.contains("carry the traffic"))
+    }
+
+    /// Leaving the app is not switching the bridge on, and a control that
+    /// claimed otherwise would start a second attempt behind the user's back.
+    @Test("opening settings is not treated as a start")
+    func notAStart() {
+        #expect(!PhoneControl.openWiFiSettings.switchesOn)
+        #expect(PhoneControl.openWiFiSettings.leavesTheApp)
+        #expect(!PhoneControl.turnOn.leavesTheApp)
+        #expect(!PhoneControl.tryAgain.leavesTheApp)
+    }
+
+    /// Only where it is the actual obstacle. Offering it while bridging, or
+    /// while a start is running, is noise.
+    @Test("and is not offered when Wi-Fi is not the problem")
+    func onlyWhereItIsTheObstacle() {
+        #expect(!PhoneScreenResolver.screen(condition: .bridging, egress: .cellular)
+            .controls.contains(.openWiFiSettings))
+        #expect(!PhoneScreenResolver.screen(condition: .listening, reach: .noAnswer)
+            .controls.contains(.openWiFiSettings))
+        #expect(!PhoneScreenResolver.screen(condition: .off).controls.contains(.openWiFiSettings))
+    }
+}

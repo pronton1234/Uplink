@@ -2188,3 +2188,42 @@ The screen now asks for the one thing nothing can work around — the Wi-Fi
 missing, then go and check whether the platform has since grown one. Two of the
 three candidates here were settled by compiling against them, not by recalling
 what was true last year.
+
+## Wi-Fi switched fully off, 2026-09-07
+
+Asked for: press the button with Wi-Fi completely off and have the Mac start
+hosting.
+
+The doorbell half is now solved for every case where the radio is alive — the
+peer-to-peer route reaches a Mac with no shared network at all. The remaining
+case is the radio itself being off, and it cannot be solved, for a reason that
+has nothing to do with the doorbell.
+
+`AccessPointJoin` uses `NEHotspotConfiguration` to join the network the Mac
+raises, and that network is the path **every byte of the bridge travels**. It
+needs the Wi-Fi radio. So with the radio off, a Mac that hosted would be
+broadcasting a network this phone physically cannot join: the request would
+arrive, the access point would come up, and nothing could use it. The radio is
+not a limitation of how the Mac is reached; it is the floor the product stands
+on.
+
+Worth knowing, because it is very likely the case actually being hit: **iOS has
+two different "off"**. Control Centre's Wi-Fi toggle disconnects from networks
+but leaves the radio running for AirDrop, AirPlay and Handoff — which is exactly
+the link the doorbell uses, so that case works. Only Settings → Wi-Fi → off
+stops the radio, and that is the one that cannot work.
+
+What was built instead: the screen now offers **Open Wi-Fi Settings** as the
+first control when the phone is on no network, and says *why* the radio is
+needed — that the phone does not have to be joined to anything, but the switch
+has to be on because that is how it joins the Mac's network to carry the
+traffic. Naming the switch without the reason reads as busywork.
+
+`App-Prefs:root=WIFI` is tried first and iOS has closed it to third-party apps,
+so it is attempted rather than relied on; the fallback is UpLink's own Settings
+page, one tap from Wi-Fi.
+
+**Rule this encodes.** Before building a way around a requirement, check whether
+the requirement is load-bearing somewhere else. This one was: the same radio
+that reaches the Mac is the radio that carries the session, so removing it from
+the doorbell buys nothing.

@@ -187,6 +187,7 @@ public enum PhoneScreenResolver {
         reach: ControlOutcome?, unanswered: Int, cableAttached: Bool
     ) -> PhoneScreen {
         let detail: String
+        var controls: [PhoneControl] = [.tryAgain, .turnOff]
         if cableAttached {
             detail = cableAdvice
         } else if unanswered >= unansweredBeforeAdvice, reach == .noAnswer {
@@ -202,7 +203,8 @@ public enum PhoneScreenResolver {
             // could never have bridged anyway. That makes it the one thing
             // worth asking the user for, and the earlier wording asked for the
             // wrong thing.
-            detail = "This phone isn't on any Wi-Fi. UpLink can still reach your Mac directly, but the Wi-Fi switch has to be on — it doesn't have to be joined to anything."
+            detail = "This phone isn't on any Wi-Fi. It doesn't need to be joined to a network — but the Wi-Fi switch has to be on, because that's how it joins your Mac's network to carry the traffic."
+            controls = [.openWiFiSettings, .tryAgain, .turnOff]
         } else {
             detail = "Your Mac has been asked to start its network, and this keeps asking until it does. You can lock your phone."
         }
@@ -217,7 +219,7 @@ public enum PhoneScreenResolver {
             // used to be Turn Off — which sends the Mac the opposite command —
             // so someone whose first attempt had missed had no way to ask
             // again except to switch the whole thing off and on.
-            controls: [.tryAgain, .turnOff]
+            controls: controls
         )
     }
 

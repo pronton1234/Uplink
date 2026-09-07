@@ -151,7 +151,9 @@ struct ContentView: View {
     @ViewBuilder
     private func button(for control: PhoneControl, isPrimary: Bool, working: Bool) -> some View {
         let button = Button(role: control.isDestructive ? .destructive : nil) {
-            if control.switchesOn {
+            if control.leavesTheApp {
+                openWiFiSettings()
+            } else if control.switchesOn {
                 Task { await controller.startBridge() }
             } else {
                 controller.disconnect()
@@ -175,6 +177,24 @@ struct ContentView: View {
             button.buttonStyle(.borderedProminent)
         } else {
             button.buttonStyle(.bordered)
+        }
+    }
+
+    /// Takes the user to the Wi-Fi switch, as directly as iOS allows.
+    ///
+    /// `App-Prefs:` used to open Settings at a chosen pane and iOS closed it to
+    /// third-party apps, so it is *tried* rather than relied on — it costs one
+    /// call that returns false — and the fallback is UpLink's own Settings page,
+    /// which is one tap from Wi-Fi. Better than naming a switch and leaving the
+    /// user to find it.
+    private func openWiFiSettings() {
+        let application = UIApplication.shared
+        if let direct = URL(string: "App-Prefs:root=WIFI"), application.canOpenURL(direct) {
+            application.open(direct)
+            return
+        }
+        if let own = URL(string: UIApplication.openSettingsURLString) {
+            application.open(own)
         }
     }
 

@@ -20,12 +20,26 @@ public enum PhoneControl: Sendable, Equatable {
     /// Recovery from a failure. A different word because it is a different
     /// thing to do, not because a different thing happened to be connected.
     case tryAgain
+    /// Takes the user to the one switch nothing here can work around.
+    ///
+    /// **The Wi-Fi radio, not a Wi-Fi network.** Being joined to nothing is
+    /// fine — the Mac is reachable directly over the peer-to-peer link. But the
+    /// radio itself has to be on, and for a reason that has nothing to do with
+    /// reaching the Mac: `NEHotspotConfiguration` is how the phone joins the
+    /// network the Mac raises, and that is the path every byte of the bridge
+    /// travels. With the radio off, a Mac that hosted would be broadcasting a
+    /// network this phone physically cannot join.
+    ///
+    /// So it is not a limitation of the doorbell, and no doorbell can remove
+    /// it. It is the floor the product stands on.
+    case openWiFiSettings
 
     public var label: String {
         switch self {
         case .turnOn: "Turn On"
         case .turnOff: "Turn Off"
         case .tryAgain: "Try Again"
+        case .openWiFiSettings: "Open Wi-Fi Settings"
         }
     }
 
@@ -33,9 +47,12 @@ public enum PhoneControl: Sendable, Equatable {
     public var switchesOn: Bool {
         switch self {
         case .turnOn, .tryAgain: true
-        case .turnOff: false
+        case .turnOff, .openWiFiSettings: false
         }
     }
+
+    /// Whether tapping it leaves UpLink rather than acting on the bridge.
+    public var leavesTheApp: Bool { self == .openWiFiSettings }
 
     /// Whether it should be styled as destructive.
     public var isDestructive: Bool { self == .turnOff }

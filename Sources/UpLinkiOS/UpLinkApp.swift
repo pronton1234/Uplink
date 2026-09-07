@@ -32,14 +32,8 @@ struct ContentView: View {
 
                 VStack(spacing: 28) {
                     Spacer(minLength: 12)
-                    StatusDial(state: controller.state)
-                    StatusCaption(state: controller.state)
-                    StartProgressBanner(
-                        step: controller.startStep,
-                        outcome: controller.macOutcome,
-                        isConnected: controller.state.isConnected
-                    )
-                    .animation(.easeInOut(duration: 0.25), value: controller.startStep)
+                    StatusDial(screen: controller.screen)
+                    StatusCaption(screen: controller.screen)
                     Spacer(minLength: 0)
                     primaryControl
                     peerSection
@@ -106,26 +100,26 @@ struct ContentView: View {
         )
     }
 
-    /// ONE SWITCH, TWO WORDS.
+    /// THE BUTTONS THE SCREEN ASKS FOR, in the order it asks for them.
     ///
-    /// This used to be three branches with three labels, and the first two were
-    /// the same action: "Stop Bridging" while a Mac was connected, "Turn Off"
-    /// while merely listening, both calling `disconnect()`. Worse, the second
-    /// branch was keyed on the tunnel's `NEVPNStatus` rather than on `state`, so
-    /// tapping "Stop Bridging" flipped the label to "Turn Off" for the second or
-    /// two the tunnel took to actually stop — making one action look like two
-    /// presses of two different buttons.
-    ///
-    /// Whether a Mac is connected is status. It is on the dial. It is not a
-    /// second mode needing its own verb.
+    /// This used to work the other way round: the view held the logic and the
+    /// screen was whatever fell out of it. That is how the dial ended up
+    /// reading "Ready" under a button reading "Connecting…" — two views, two
+    /// opinions, no way to notice. Now `PhoneScreen` decides and this renders,
+    /// so the two cannot disagree, and the decision is covered by tests that
+    /// assert on the screen as a whole rather than on any one line.
     @ViewBuilder
     private var primaryControl: some View {
-        let control = controller.control
-        // Busy only ever disables *starting*. Turn Off has to stay live: the
-        // phone re-asks the Mac on its own for as long as it is waiting, and a
-        // button that went dead for forty seconds at a time during that would
-        // be a worse bug than the one this fixes.
-        let busy = controller.startStep.isBusy && control.switchesOn
+        let screen = controller.screen
+        VStack(spacing: 10) {
+            ForEach(Array(screen.controls.enumerated()), id: \.offset) { index, control in
+                button(for: control, isPrimary: index == 0, working: screen.tone == .working)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func button(for control: PhoneControl, isPrimary: Bool, working: Bool) -> some View {
         let button = Button(role: control.isDestructive ? .destructive : nil) {
             if control.switchesOn {
                 Task { await controller.startBridge() }
@@ -133,30 +127,24 @@ struct ContentView: View {
                 controller.disconnect()
             }
         } label: {
-            // THE TAP HAS TO BE VISIBLE ON THE BUTTON ITSELF.
-            //
-            // Starting takes tens of seconds — reaching the Mac, then joining
-            // the network it raises — and the button used to sit there
-            // unchanged for all of it. So it was pressed repeatedly, which is
-            // what a button that has not reacted invites. The spinner is the
-            // whole point; the banner above says which step.
             HStack(spacing: 8) {
-                if busy { ProgressView().tint(.white) }
-                Text(busy ? "Connecting…" : control.label)
+                // The spinner belongs to a start in progress, and a start in
+                // progress never offers a start button — so it can only ever
+                // appear on the one control that is not the action underway.
+                if working, isPrimary, !control.switchesOn {
+                    ProgressView().tint(.white)
+                }
+                Text(control.label)
             }
             .font(.headline)
             .frame(maxWidth: .infinity)
             .padding(.vertical, 6)
         }
-        .disabled(busy)
-        // The ONLY thing branched on here is styling. The label and the action
-        // both come from `PhoneControl`, so they cannot drift apart — one
-        // action acquiring three different labels across three duplicated
-        // branches is precisely what went wrong.
-        if control.isDestructive {
-            button.buttonStyle(.bordered)
-        } else {
+
+        if isPrimary, !control.isDestructive {
             button.buttonStyle(.borderedProminent)
+        } else {
+            button.buttonStyle(.bordered)
         }
     }
 
@@ -201,173 +189,66 @@ struct ContentView: View {
 }
 
 
-/// Says which step a tap is on, while it is on it.
-///
-/// **The absence of this is what made the button feel broken.** Between the tap
-/// and anything appearing on the dial there are two slow steps — reaching the
-/// Mac over the network they share, then joining the network the Mac raises,
-/// which together can run past forty seconds. With nothing named and nothing
-/// moving, the only reasonable read was that the tap had not registered.
-///
-/// It also reports the one distinction that matters afterwards: whether the Mac
-/// took the request. Silence is not a failure — in a car the Mac has no network
-/// to be reached on and is already hosting unasked — so it is worded as
-/// information, not as an error.
-struct StartProgressBanner: View {
-
-    let step: BridgeController.StartStep
-    let outcome: ControlOutcome?
-    /// Nothing in progress can outrank a bridge that is already up.
-    let isConnected: Bool
-
-    var body: some View {
-        if let text {
-            HStack(spacing: 10) {
-                if step.isBusy {
-                    ProgressView().tint(.white)
-                } else {
-                    Image(systemName: outcome == .delivered ? "checkmark.circle" : "info.circle")
-                }
-                Text(text)
-                    .font(.footnote)
-                    .multilineTextAlignment(.leading)
-                Spacer(minLength: 0)
-            }
-            .foregroundStyle(.white.opacity(0.85))
-            .padding(.vertical, 10)
-            .padding(.horizontal, 14)
-            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
-            .padding(.horizontal, 24)
-            .transition(.opacity)
-        }
-    }
-
-    /// THE DIAL IS THE TRUTH ONCE THERE IS A SESSION. A step still finishing
-    /// underneath a live bridge is bookkeeping, not news, and reporting it told
-    /// the user the phone was still trying to reach a Mac it was already
-    /// talking to.
-    private var text: String? { isConnected ? nil : stepText }
-
-    private var stepText: String? {
-        switch step {
-        case .askingMac:
-            "Asking your Mac to start its network…"
-        case .joiningNetwork:
-            // Worded from the ACTUAL outcome, because the three of them ask
-            // different things of the person holding the phone: nothing, wait,
-            // or go and change a setting.
-            switch outcome {
-            case .delivered:
-                "Your Mac got the request. Joining its network…"
-            case .noSharedNetwork, .none:
-                "Your phone isn't on your Mac's Wi-Fi, so it can't ask it directly. Your Mac starts its own network when it has no internet — about 30 seconds."
-            case .noAnswer:
-                "Nothing answered on this Wi-Fi. If your Mac is already hosting this is fine — otherwise check Settings › UpLink › Local Network."
-            }
-        case .startingTunnel:
-            "Starting the bridge…"
-        case .idle:
-            nil
-        }
-    }
-}
-
-/// The big circular indicator. Colour and label are driven by the *reported*
-/// egress, never by the fact that a connection exists — a bridge routing over
-/// Wi-Fi must not look like a bridge routing over cellular.
+/// The big circular indicator. Renders the screen; decides nothing.
 struct StatusDial: View {
 
-    let state: BridgeState
+    let screen: PhoneScreen
 
     var body: some View {
         ZStack {
             // ONE WHOLE CIRCLE, ALWAYS. Never trimmed, never rotated.
             //
-            // The ring used to be an arc trimmed to 12% when idle and to 100%
-            // when connected, animated on `state`. So every transition swept
-            // the arc the long way round — growing on connect, unwinding on
-            // disconnect — and because `state` also changes for reasons that
+            // The ring used to be an arc trimmed to 12% when idle and 100% when
+            // connected, animated on the state. So every transition swept the
+            // arc the long way round — growing on connect, unwinding on
+            // disconnect — and because the state also changes for reasons that
             // have nothing to do with the ring (the reported egress arriving,
-            // for one) the sweep fired at moments with no visible cause. It
-            // read as the circle "going up" and "going down" on its own.
+            // for one) the sweep fired at moments with no visible cause. It read
+            // as the circle going up and down on its own.
             //
             // Nothing geometric depends on the state any more. What the state
-            // changes is colour, symbol and words, and those cross-fade in
-            // place.
+            // changes is colour, symbol and words, and those cross-fade.
             Circle()
                 .stroke(ringColor.opacity(0.22), lineWidth: 14)
             Circle()
                 .stroke(ringColor, lineWidth: 14)
-                .opacity(state.isConnected ? 1 : 0.5)
+                .opacity(screen.tone == .good || screen.tone == .warning ? 1 : 0.5)
 
             VStack(spacing: 6) {
-                Image(systemName: symbol)
+                Image(systemName: screen.symbol)
                     .font(.system(size: 44, weight: .light))
-                    // Swaps the glyph in place instead of snapping it.
                     .contentTransition(.symbolEffect(.replace))
-                Text(headline)
+                Text(screen.headline)
                     .font(.title3.weight(.semibold))
                     .contentTransition(.opacity)
             }
             .foregroundStyle(.white)
         }
         .frame(width: 200, height: 200)
-        .animation(.easeInOut(duration: 0.35), value: state)
-    }
-
-    private var symbol: String {
-        switch state {
-        case .connected(_, .cellular): "antenna.radiowaves.left.and.right"
-        // Nothing has been dialled yet, so nothing is known. That is not a
-        // fault and must not look like one — see `headline`.
-        case .connected(_, .unknown): "antenna.radiowaves.left.and.right"
-        case .connected: "exclamationmark.triangle"
-        case .waitingForMac: "wifi"
-        case .failed: "exclamationmark.triangle"
-        case .needsPermission: "lock.shield"
-        case .idle: "personalhotspot"
-        }
-    }
-
-    private var headline: String {
-        switch state {
-        case .connected(_, .cellular): "Cellular"
-        // "Unknown" meant two different things and showed the alarming one.
-        // The egress is only observed when a destination is actually dialled,
-        // so a healthy session that has carried nothing yet reported `.unknown`
-        // and drew a warning triangle reading "Unknown" — indistinguishable
-        // from the real warning, which is "we looked, and it is NOT cellular".
-        case .connected(_, .unknown): "Connected"
-        case let .connected(_, egress): egress.displayName
-        case .waitingForMac: "Waiting"
-        case .failed: "Problem"
-        case .needsPermission: "Setup"
-        case .idle: "Ready"
-        }
+        .animation(.easeInOut(duration: 0.35), value: screen)
     }
 
     private var ringColor: Color {
-        switch state {
-        case .connected(_, .cellular): .green
-        case .connected(_, .unknown): .blue   // connected, nothing measured yet
-        case .connected: .orange              // measured, and NOT cellular
-        case .failed: .red
-        default: .blue
+        switch screen.tone {
+        case .good: .green
+        case .warning: .orange
+        case .bad: .red
+        case .idle, .working: .blue
         }
     }
 }
 
-/// The honest one-liner under the dial.
+/// The honest one-liner under the dial. Renders the screen; decides nothing.
 struct StatusCaption: View {
 
-    let state: BridgeState
+    let screen: PhoneScreen
 
     var body: some View {
         VStack(spacing: 6) {
-            Text(title)
+            Text(screen.title)
                 .font(.subheadline.weight(.medium))
                 .foregroundStyle(.white)
-            if let detail {
+            if let detail = screen.detail {
                 Text(detail)
                     .font(.footnote)
                     .foregroundStyle(.white.opacity(0.7))
@@ -375,41 +256,7 @@ struct StatusCaption: View {
             }
         }
         .frame(maxWidth: .infinity)
-    }
-
-    private var title: String {
-        switch state {
-        case let .connected(peer, .cellular): "Bridging \(peer)"
-        case let .connected(peer, .unknown): "Connected to \(peer)"
-        case let .connected(peer, egress): "Bridging \(peer) over \(egress.displayName)"
-        case .waitingForMac: "Waiting for your Mac"
-        case .idle: "Not bridging"
-        case .needsPermission: "One-time setup needed"
-        case .failed: "Couldn't bridge"
-        }
-    }
-
-    private var detail: String? {
-        switch state {
-        case .connected(_, .cellular):
-            "Your Mac's traffic is going out over cellular. You can lock your phone."
-        case .connected(_, .unknown):
-            "Waiting for your Mac to send something. The route is only reported once real traffic goes out."
-        case .connected:
-            // The warning that makes the whole egress-reporting path worth it.
-            "Traffic is not going over cellular, so you're not bypassing anything. Check that cellular data is on."
-        case .waitingForMac:
-            // Says what is actually happening, which the old copy did not.
-            // It read "tap Connect and this app does it" at a user who had
-            // already tapped Connect — instructions for a step that was over,
-            // on a screen that then never changed again.
-            "Your Mac has been asked to start its network, and this keeps asking until it does. You can lock your phone."
-        case .idle:
-            "Turn UpLink on, then start the UpLink network from your Mac's menu bar."
-        case .needsPermission:
-            "iOS needs your permission to add a VPN configuration. UpLink uses it to keep running while the phone is locked — it does not send your traffic to a server."
-        case let .failed(message):
-            message
-        }
+        .padding(.horizontal, 8)
+        .animation(.easeInOut(duration: 0.25), value: screen)
     }
 }

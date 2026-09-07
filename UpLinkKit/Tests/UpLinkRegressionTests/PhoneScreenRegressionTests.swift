@@ -1,0 +1,128 @@
+import Testing
+@testable import UpLinkKit
+
+/// Photographed 11:23, all on screen at once: the dial read "Ready", the line
+/// under it read "Not bridging — start the UpLink network from your Mac's menu
+/// bar", the button read "Connecting…" with a spinner, and a banner between
+/// them warned that nothing had answered. Four statements, three wrong.
+///
+/// The dial keyed off `state`, the button off `startStep`, and the banner off
+/// both. A screen assembled from independent opinions will eventually hold two
+/// of them, so these tests are about the screen as a whole, never one line.
+@Suite("Regression: the screen cannot contradict itself")
+struct PhoneScreenRegressionTests {
+
+    /// The exact photographed contradiction.
+    @Test("a start in progress is never drawn as Ready")
+    func startingIsNeverReady() {
+        for step in [PhoneStartStep.askingMac, .joiningNetwork, .startingTunnel] {
+            let screen = PhoneScreenResolver.screen(condition: .off, step: step)
+            #expect(screen.headline != "Ready")
+            #expect(screen.title != "Not bridging")
+            #expect(screen.tone == .working)
+        }
+    }
+
+    /// The sentence that outlived the product it described. The phone drives
+    /// everything; sending the user to the Mac is the friction this exists to
+    /// remove.
+    @Test("nothing ever tells the user to go to the Mac's menu bar")
+    func neverSendsTheUserToTheMac() {
+        let conditions: [PhoneBridgeCondition] = [.off, .listening, .bridging, .failed, .needsPermission]
+        let steps: [PhoneStartStep] = [.idle, .askingMac, .joiningNetwork, .startingTunnel]
+        for condition in conditions {
+            for step in steps {
+                for cable in [true, false] {
+                    let screen = PhoneScreenResolver.screen(
+                        condition: condition, step: step, cableAttached: cable
+                    )
+                    let words = [screen.headline, screen.title, screen.detail ?? ""].joined(separator: " ")
+                    #expect(!words.lowercased().contains("menu bar"))
+                }
+            }
+        }
+    }
+
+    /// Waiting used to offer Turn Off and nothing else — which sends the Mac
+    /// the OPPOSITE command. Someone whose first attempt missed had no way to
+    /// ask again except to switch the whole thing off and on.
+    @Test("waiting offers a way to ask again, not only a way to stop")
+    func waitingCanRetry() {
+        let screen = PhoneScreenResolver.screen(condition: .listening)
+        #expect(screen.controls.contains(.tryAgain))
+        #expect(screen.controls.contains(.turnOff))
+        #expect(screen.controls.first == .tryAgain)
+    }
+
+    /// Offering to start something that is already starting is how three
+    /// overlapping attempts got going, each with its own join loop.
+    @Test("a start in progress never offers to start again")
+    func startingNeverOffersToStart() {
+        for step in [PhoneStartStep.askingMac, .joiningNetwork, .startingTunnel] {
+            let screen = PhoneScreenResolver.screen(condition: .off, step: step)
+            #expect(!screen.controls.contains { $0.switchesOn })
+        }
+    }
+
+    /// A live bridge outranks a step still finishing underneath it.
+    @Test("a live bridge is never described as connecting")
+    func bridgingOutranksTheStep() {
+        let screen = PhoneScreenResolver.screen(
+            condition: .bridging, egress: .cellular, peer: "Air", step: .joiningNetwork
+        )
+        #expect(screen.headline == "Cellular")
+        #expect(screen.tone == .good)
+        #expect(screen.detail?.contains("Joining") != true)
+    }
+
+    /// Told to check a privacy setting while the join was still running. A
+    /// first attempt not answering is ordinary; the Mac may not be hosting yet.
+    @Test("Local Network is only named once attempts have actually failed")
+    func permissionAdviceIsEarned() {
+        let early = PhoneScreenResolver.screen(condition: .listening, reach: .noAnswer, unanswered: 1)
+        #expect(early.detail?.contains("Local Network") != true)
+
+        let earned = PhoneScreenResolver.screen(
+            condition: .listening, reach: .noAnswer,
+            unanswered: PhoneScreenResolver.unansweredBeforeAdvice
+        )
+        #expect(earned.detail?.contains("Local Network") == true)
+    }
+
+    /// The product is wireless. A cable gives the two devices a second path,
+    /// and the screen has to say so rather than leave the user guessing why a
+    /// wireless bridge behaves oddly while plugged in.
+    @Test("a cable is called out wherever the user is waiting on something")
+    func cableIsCalledOut() {
+        for condition in [PhoneBridgeCondition.off, .listening, .failed] {
+            let screen = PhoneScreenResolver.screen(condition: condition, cableAttached: true)
+            #expect(screen.detail?.lowercased().contains("cable") == true)
+        }
+    }
+
+    /// And not while it is working: a warning nobody can act on usefully, over
+    /// a bridge that is carrying traffic, is noise.
+    @Test("a cable is not nagged about over a working bridge")
+    func cableIsNotNaggedOverAWorkingBridge() {
+        let screen = PhoneScreenResolver.screen(
+            condition: .bridging, egress: .cellular, cableAttached: true
+        )
+        #expect(screen.detail?.lowercased().contains("cable") != true)
+    }
+
+    /// Every state must say something, and offer something. A screen with no
+    /// control is a dead end.
+    @Test("every combination is complete")
+    func everyStateIsComplete() {
+        let conditions: [PhoneBridgeCondition] = [.off, .listening, .bridging, .failed, .needsPermission]
+        for condition in conditions {
+            for step in [PhoneStartStep.idle, .askingMac, .joiningNetwork, .startingTunnel] {
+                let screen = PhoneScreenResolver.screen(condition: condition, step: step)
+                #expect(!screen.headline.isEmpty)
+                #expect(!screen.title.isEmpty)
+                #expect(!screen.symbol.isEmpty)
+                #expect(!screen.controls.isEmpty)
+            }
+        }
+    }
+}

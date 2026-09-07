@@ -26,6 +26,18 @@ enum BridgeState: Equatable {
         if case .connected = self { return true }
         return false
     }
+
+    /// How traffic is leaving, once anything has left.
+    var egress: EgressInterface? {
+        if case let .connected(_, egress) = self { return egress }
+        return nil
+    }
+
+    /// The Mac on the other end, once there is one.
+    var peer: String? {
+        if case let .connected(peer, _) = self { return peer }
+        return nil
+    }
 }
 
 /// Drives the tunnel on the user's behalf.
@@ -48,32 +60,54 @@ final class BridgeController {
     /// **Because a tap that has left the phone looked identical to one that had
     /// not.** Reaching the Mac takes up to eight seconds and joining the network
     /// it then raises can take forty more, and for all of that the screen said
-    /// only "Ready" — nothing moved, nothing named a step. So the button was
-    /// pressed again, and again, each press racing the last. This is the
-    /// difference between a product that is slow and one that appears broken.
-    private(set) var startStep: StartStep = .idle
+    /// only "Ready".
+    ///
+    /// The type lives in the kit because the screen is resolved there, and a
+    /// step the resolver cannot see is a step the screen can contradict.
+    private(set) var startStep: PhoneStartStep = .idle
 
     /// What became of the last request sent to the Mac.
     ///
-    /// `nil` until one has been sent. Reported in full rather than as a
-    /// yes/no, because "could not reach the Mac" covered two situations calling
-    /// for opposite things from the person holding the phone: a phone on
-    /// cellular alone, where no route could ever have worked and none is needed
-    /// — the Mac is alone too and raises its access point by itself — and a
-    /// phone on the same Wi-Fi as the Mac with something in the way.
+    /// Reported in full rather than as a yes/no, because "could not reach the
+    /// Mac" covered two situations calling for opposite things from the person
+    /// holding the phone: a phone on cellular alone, where no route could ever
+    /// have worked and none is needed, and a phone on the same Wi-Fi as the Mac
+    /// with something in the way.
     private(set) var macOutcome: ControlOutcome?
 
-    enum StartStep: Equatable, Sendable {
-        /// Nothing in flight. The button is live.
-        case idle
-        /// Asking the Mac to raise its access point.
-        case askingMac
-        /// Joining the network the Mac hosts.
-        case joiningNetwork
-        /// Bringing the tunnel up.
-        case startingTunnel
+    /// Consecutive attempts that did not reach the Mac.
+    ///
+    /// Held so the alarming explanation has to earn its place: one attempt not
+    /// answering is ordinary, and sending someone to a privacy setting over it
+    /// is a false alarm they cannot unsee.
+    private(set) var unansweredAttempts = 0
 
-        var isBusy: Bool { self != .idle }
+    /// Whether this phone appears to be plugged in.
+    ///
+    /// A guess — all iOS reports is that it is charging, which a wall plug does
+    /// too — so everything the screen says about it is worded conditionally.
+    var cableAttached: Bool {
+        switch UIDevice.current.batteryState {
+        case .charging, .full: true
+        default: false
+        }
+    }
+
+    /// Everything the screen says, decided in one place.
+    ///
+    /// The dial, the caption and the buttons all read this. They used to decide
+    /// for themselves and disagreed — photographed 11:23 with "Ready",
+    /// "Connecting…" and a warning on screen at the same moment.
+    var screen: PhoneScreen {
+        PhoneScreenResolver.screen(
+            condition: condition,
+            egress: state.egress,
+            peer: state.peer,
+            step: startStep,
+            reach: macOutcome,
+            unanswered: unansweredAttempts,
+            cableAttached: cableAttached
+        )
     }
 
     /// True while the pairing sheet is up and the user is typing the code they
@@ -205,6 +239,9 @@ final class BridgeController {
     /// than at launch, so the system prompt arrives with obvious context
     /// instead of ambushing them on the splash screen.
     func prepare() async {
+        // Off by default, and `batteryState` reads `.unknown` until it is on —
+        // which would make every phone look unplugged.
+        UIDevice.current.isBatteryMonitoringEnabled = true
         do {
             let managers = try await NETunnelProviderManager.loadAllFromPreferences()
             manager = managers.first ?? NETunnelProviderManager()
@@ -385,6 +422,7 @@ final class BridgeController {
         // first had gone anywhere, so re-tapping was the reasonable thing to do.
         guard !startStep.isBusy else { return }
         userTurnedOff = false
+        unansweredAttempts = 0
         do {
             await prepare()
             guard let manager else { throw BridgeError.noManager }
@@ -410,7 +448,7 @@ final class BridgeController {
             // situation this product exists for.
             startStep = .askingMac
             let outcome = await macControl.send(.raiseAccessPoint)
-            macOutcome = outcome
+            noteOutcome(outcome)
             switch outcome {
             case .delivered:
                 diagnostics.write("control: asked the Mac to start hosting")
@@ -438,7 +476,14 @@ final class BridgeController {
                     // for the access point to appear. The old no-doorbell path
                     // allowed two attempts — about four seconds — and would
                     // have failed almost every time.
-                    try await joinWithRetry(passphrase: password, attempts: 20)
+                    try await joinWithRetry(passphrase: password, attempts: 20) { [weak self] in
+                        // TURN OFF HAS TO STOP A START IN PROGRESS. The screen
+                        // offers Turn Off throughout a start — it is the only
+                        // control there — and it used to cancel the poll and the
+                        // re-ask while this loop carried on joining for another
+                        // forty seconds and then brought the tunnel up anyway.
+                        self?.userTurnedOff == false
+                    }
                     diagnostics.write("join: OK (prefix \(AccessPointCredentials.ssidPrefix))")
                 } catch {
                     // Written where it can be read back. A join that fails
@@ -452,6 +497,14 @@ final class BridgeController {
             } else {
                 diagnostics.write("join SKIPPED: no network password stored yet")
                 needsNetworkPassword = true
+            }
+
+            // Asked for again here, because everything above it takes time and
+            // the user may have changed their mind during it.
+            guard !userTurnedOff else {
+                diagnostics.write("start abandoned: turned off while starting")
+                startStep = .idle
+                return
             }
 
             let proto = NETunnelProviderProtocol()
@@ -500,6 +553,8 @@ final class BridgeController {
     func disconnect() {
         userTurnedOff = true
         startStep = .idle
+        unansweredAttempts = 0
+        macOutcome = nil
         // Cancelled, or a re-ask already in flight would go on joining the very
         // network the user just asked to leave.
         reachTask?.cancel()
@@ -685,6 +740,11 @@ final class BridgeController {
 
     private var reachTask: Task<Void, Never>?
 
+    private func noteOutcome(_ outcome: ControlOutcome) {
+        macOutcome = outcome
+        unansweredAttempts = outcome.delivered ? 0 : unansweredAttempts + 1
+    }
+
     private func reachForTheMac() async {
         guard !userTurnedOff, case .waitingForMac = state, !startStep.isBusy else { return }
         guard let password = networkPassword else { return }
@@ -695,7 +755,7 @@ final class BridgeController {
         defer { startStep = .idle }
 
         let outcome = await macControl.send(.raiseAccessPoint)
-        macOutcome = outcome
+        noteOutcome(outcome)
         diagnostics.write("re-ask: \(outcome)")
 
         startStep = .joiningNetwork

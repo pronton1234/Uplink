@@ -2002,3 +2002,52 @@ the state changes is colour, symbol and words, and those cross-fade in place.
 
 **Rule this encodes.** Animate what changed, not the shape that did not. A
 transition the user cannot attribute to their own action reads as a glitch.
+
+## Four statements on one screen, three of them wrong, 2026-09-07
+
+Photographed at 11:23, all visible at the same moment:
+
+- the dial read **"Ready"**
+- under it, **"Not bridging — Turn UpLink on, then start the UpLink network
+  from your Mac's menu bar"**
+- a banner warning that **nothing had answered**, pointing at Local Network
+  permission
+- the button reading **"Connecting…"** with a spinner
+
+The dial keyed off `state`, the button keyed off `startStep`, and the banner
+keyed off both plus the last control outcome. Three views, three opinions, and
+no place where they had to agree — so a start in progress showed as "Ready",
+because `state` stays `.idle` for the whole fifty seconds a start can take.
+
+The menu-bar sentence was worse than wrong: it was an instruction for a product
+that no longer works that way. The phone drives everything now, and sending the
+user to the Mac is the exact friction this exists to remove.
+
+`PhoneScreen` and `PhoneScreenResolver` now decide the headline, symbol, tone,
+title, detail and **buttons** together, in the kit where they can be tested. The
+views render and decide nothing. The tests assert on the screen as a whole —
+"a start in progress is never drawn as Ready", "nothing ever tells the user to
+go to the Mac's menu bar", "a live bridge is never described as connecting" —
+because every one of these bugs was a *combination* that no single-value
+assertion would have caught.
+
+Three behaviours changed with it:
+
+- **Waiting offers Try Again.** The only control used to be Turn Off — which
+  sends the Mac the *opposite* command — so someone whose first attempt had
+  missed had no way to ask again except to switch the whole thing off and on.
+- **Turn Off stops a start in progress.** It cancelled the poll and the re-ask
+  while `startBridge`'s own join loop carried on for another forty seconds and
+  then brought the tunnel up anyway.
+- **A cable is called out.** The product is wireless; a cable gives the two
+  devices a second path. The phone can only observe that it is charging, which
+  a wall plug does too, so the sentence is worded conditionally — and it is
+  never shown over a working bridge, where it would be noise.
+
+Local Network permission is also no longer named until two attempts have
+actually failed. Naming it while the join was still running was a false alarm
+the user cannot unsee.
+
+**Rule this encodes.** A screen assembled from independent opinions will
+eventually hold two of them at once. The fix is not better copy in three places;
+it is one place, and tests that read the whole screen rather than one line.

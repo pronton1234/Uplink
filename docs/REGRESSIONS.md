@@ -1749,3 +1749,29 @@ than installing.
 **Rule this encodes.** Cancelling a task does not stop work that never checks
 for it. Anything that can outlive its cancellation needs an explicit end and an
 identity, so a stale instance cannot be mistaken for the current one.
+
+## A dead peer took ten minutes to notice, and nobody restarted, 2026-08-22
+
+Two halves of the same outage.
+
+**`keepaliveIdle = 10` was set and the other two were left at system defaults**
+— 75-second probes, eight of them. So a dead peer was detected after about ten
+minutes, not ten seconds. In that window a phone that walked out of range, or
+whose extension iOS killed, left the Mac holding a session it believed was
+healthy: `hasSession` stayed true, every flow on the machine was claimed, and
+every one died. All three values are set now: ten seconds idle, three probes
+five seconds apart, dead in about twenty-five.
+
+**Nothing restarted a tunnel iOS ended.** The phone app only ever reported the
+result and told the user to turn it off and on again. Combined with the Mac
+lowering its access point fifty seconds after a session ends, a killed extension
+was a permanent outage from *both* ends until somebody tapped Connect.
+
+It restarts itself now, rate-limited to once every twenty seconds so a tunnel
+that cannot start is not retried once a second forever, and never after a
+deliberate Turn Off — `userTurnedOff` is precisely the difference between "it
+stopped" and "it was stopped".
+
+**Rule this encodes.** Setting one field of a tuning group leaves the rest at
+defaults chosen for a different purpose. A keepalive idle time means nothing
+without the probe interval and count.

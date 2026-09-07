@@ -111,6 +111,8 @@ final class BridgeController {
     /// a cable, which is exactly what this bearer removes — so anything worth
     /// knowing after the fact has to go here instead.
     private let diagnostics = PhoneDiagnosticLog.shared
+    /// Rate-limits the automatic tunnel restart.
+    private var lastAutoRestart = Date.distantPast
 
     private var manager: NETunnelProviderManager?
     private let store = PairedDeviceStore()
@@ -504,10 +506,37 @@ final class BridgeController {
         statusTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 await self?.refreshStatus()
+                await self?.restartTunnelIfItDiedOnItsOwn()
                 try? await Task.sleep(for: .seconds(1))
             }
         }
     }
+
+    /// Brings the tunnel back when iOS ended it and nobody asked for that.
+    ///
+    /// **Nothing used to.** iOS kills a Network Extension for its own reasons —
+    /// memory pressure most often — and this app only ever *reported* the
+    /// result, telling the user to turn it off and on again. Combined with the
+    /// Mac lowering its access point fifty seconds after a session ends, a
+    /// killed extension was a permanent outage from both ends until the user
+    /// tapped Connect.
+    ///
+    /// Rate-limited, because a tunnel that cannot start would otherwise be
+    /// retried once a second forever. Never fires after a deliberate Turn Off:
+    /// `userTurnedOff` is exactly the difference between "it stopped" and "it
+    /// was stopped".
+    private func restartTunnelIfItDiedOnItsOwn() async {
+        guard !userTurnedOff, manager?.connection.status == .disconnected else { return }
+        guard case .waitingForMac = state else { return }
+
+        let now = Date()
+        guard now.timeIntervalSince(lastAutoRestart) > 20 else { return }
+        lastAutoRestart = now
+
+        diagnostics.write("tunnel died on its own — restarting")
+        await startBridge()
+    }
+
 
     /// The extension's own account of what it has been doing.
     ///

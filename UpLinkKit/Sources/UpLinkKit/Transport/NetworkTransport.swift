@@ -203,8 +203,22 @@ public enum TransportParameters {
         // so Nagle would add delay to every small interactive stream while a
         // bulk stream is in flight.
         tcp.noDelay = true
+        // ALL THREE, because setting only the first leaves the system defaults
+        // on the other two — 75-second probes, 8 of them.
+        //
+        // `keepaliveIdle = 10` alone therefore detected a dead peer after about
+        // TEN MINUTES. That is the window in which a phone that walked out of
+        // range, or whose extension iOS killed, leaves the Mac holding a
+        // session it believes is healthy: `hasSession` stays true, every flow
+        // on the machine is claimed, and every one of them dies.
+        //
+        // Ten seconds idle, then three probes five seconds apart: dead in about
+        // twenty-five seconds, on a link whose round trip is measured in
+        // milliseconds.
         tcp.enableKeepalive = true
         tcp.keepaliveIdle = 10
+        tcp.keepaliveInterval = 5
+        tcp.keepaliveCount = 3
         return tcp
     }
 

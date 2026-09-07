@@ -43,6 +43,37 @@ public enum ControlCommand: UInt8, Sendable, CaseIterable, Equatable {
     }
 }
 
+/// What became of a command the phone tried to send.
+///
+/// **Three answers, because two of them were being reported as one.** "Could
+/// not reach the Mac" covered both a phone with no shared network at all — where
+/// no route could ever have worked and none is needed, because the Mac raises
+/// its own access point when it is alone — and a phone sitting on the same Wi-Fi
+/// as the Mac with something in the way. Those call for opposite things from the
+/// person holding the phone: wait, or go and look at a setting. Collapsing them
+/// left the screen saying nothing useful in either case.
+public enum ControlOutcome: Equatable, Sendable {
+
+    /// The Mac took the command.
+    case delivered
+
+    /// This phone has no local network, so there is nothing to send over.
+    ///
+    /// Normal, and the case the product is built for: in a car the phone is on
+    /// cellular alone and the Mac, having no network of its own, is already
+    /// hosting unasked. Nothing is wrong and nothing needs doing.
+    case noSharedNetwork
+
+    /// There is a network, and nothing on it answered.
+    ///
+    /// Either the Mac is not on it, or something is in the way — most often
+    /// Local Network permission, which iOS denies *silently*, and which is the
+    /// one thing here a person can actually fix.
+    case noAnswer
+
+    public var delivered: Bool { self == .delivered }
+}
+
 public enum ControlChannel {
 
     /// The port the Mac listens on for commands.

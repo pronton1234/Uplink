@@ -1841,3 +1841,98 @@ Two other things made this harder than it needed to be, and are fixed alongside:
 **Rule this encodes.** Arming a read on a connection that has not signalled
 ready is a race, not a shortcut — and a race that usually wins is worse than one
 that always loses, because it presents as unreliability rather than as a bug.
+
+## The phone asked the Mac once, then only ever asked it to stop, 2026-09-07
+
+Reported as: the button does not work at all, and the Mac has to be started by
+hand. The Mac's log disagreed with every diagnosis so far — at 01:10:09 a
+`raiseAccessPoint` from the phone arrived, the Mac raised, and the route tunnel
+began capturing a second later. The transport was fine. What followed was not.
+
+`startBridge()` was the only thing that ever sent `.raiseAccessPoint`, and it
+ran once. After it returned, `state` was `.waitingForMac`, and from there:
+
+- `PhoneControlResolver` maps `.listening` to `.turnOff`, so the only control on
+  screen sent `.lowerAccessPoint`. **Every extra tap told the Mac to stop.**
+- `connectIfReady()` was gated `guard case .idle = state`, so neither
+  re-opening the app nor foregrounding it asked again.
+- `restartTunnelIfItDiedOnItsOwn()` only fires on a `.disconnected` tunnel. The
+  tunnel was up and listening, so it never fired.
+
+The phone therefore sat in "Waiting for your Mac" indefinitely, having asked
+exactly once, while the person holding it pressed the only button there was.
+
+Three things had to change together:
+
+- **Keep asking.** `reachForTheMac()` re-sends the raise and re-runs the join
+  for as long as the state is `.waitingForMac`, every 60 s — longer than the
+  Mac's own 45 s raise cooldown, because asking faster cannot make it host
+  sooner and a raise that *did* get through early would tear down an access
+  point in the middle of coming up. It runs off the poll loop rather than
+  inside it, so the once-a-second status refresh is not stopped for the forty
+  seconds a join can take. Foregrounding the app also re-asks immediately.
+- **Say that a tap landed.** Nothing on screen changed between the tap and the
+  dial, for up to fifty seconds. `StartStep` names the step — asking, joining,
+  starting — and the button carries a spinner and refuses to re-fire while one
+  is in flight. The phone log shows why that last part matters: three
+  overlapping `startBridge()` calls, each running its own twenty-attempt join
+  loop against `NEHotspotConfigurationManager`, producing a storm of
+  `NEHotspotConfigurationError` 8 and 11. **The repeated tapping was itself
+  breaking the join.**
+- **Report which silence it is.** "Could not reach the Mac" covered a phone on
+  cellular alone — where no route could ever work and none is needed, since the
+  Mac hosts by itself when it is alone — and a phone on the same Wi-Fi as the
+  Mac with something in the way. `ControlOutcome` splits them, and a phone with
+  no Wi-Fi address is now answered instantly instead of waiting out an
+  eight-second budget in front of a button someone just pressed.
+
+**Rule this encodes.** A request sent once is not a feature that works; it is a
+feature that works if nothing goes wrong. Anything a person can press twice must
+either be idempotent or say that it heard them.
+
+## The Mac took the network back while the phone was still joining, 2026-09-07
+
+Observed 01:10:17–01:10:59. The phone asked, the Mac raised, and fifty seconds
+later `stopHostingIfNothingConnects()` lowered the access point the phone was
+still trying to join. The window was armed the moment `raise()` returned, but
+the access point itself takes about ten seconds to appear and the phone then
+retries the join for up to forty — so the guard could expire while the phone was
+doing exactly what it was supposed to be doing, and the network vanished as the
+user reached for it.
+
+The guard is now a repeating check rather than a single shot, and it *extends*:
+a DHCP lease written after the raise proves a client associated, which stops the
+countdown and starts a fresh grace period. It still lowers eventually, because a
+client that joins and never bridges must not hold the radio forever.
+
+In the same window the Mac announced that the pairing was gone. `ProxyState`
+counted any `ChannelError.handshakeFailed` as a refusal, and the connect and
+write deadlines raised that error too — so three dials at a phone that had not
+finished associating declared the phone's half of the pairing lost and sent the
+user off to re-pair. Timeouts are now `ChannelError.timedOut`, and only
+`meansPeerRefusedUs` counts.
+
+**Rule this encodes.** Nobody answering is not somebody refusing. A guard that
+cannot see the thing it is waiting for must give it room, not a stopwatch.
+
+## The remembered address could only ever remember the gateway, 2026-09-07
+
+Route 2 of the control channel — "the address the Mac last answered on" — was
+dead code from the day it was written. Only `dial(host:)` passed a name to
+remember, the only name it ever succeeded with was the hosted gateway, and route
+2 skips that because route 1 already dials it. A Bonjour success knew the Mac's
+address on the ordinary network and was never asked for it.
+
+So on a desk network the phone had exactly **one** working route: Bonjour, which
+iOS gates behind Local Network permission, whose denial is silent, and which
+plenty of ordinary networks filter outright.
+
+Fixed by learning the address from whichever route worked, refusing to store the
+gateway, and adding a fourth route that needs no discovery at all: a sweep of
+the phone's own `/24` on the fixed control port, nearest address first. Two
+hundred and fifty four local TCP connects finish in about a second, and every
+one is a connect the phone would have made anyway had it known the address.
+
+**Rule this encodes.** A fallback that has never once been exercised is not a
+fallback. If the only path to storing a value excludes the only value worth
+storing, the feature does not exist.

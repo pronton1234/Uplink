@@ -135,6 +135,13 @@ public actor BridgeResponder {
     /// placeholder.
     public var observedEgress: EgressInterface? { reportedEgress }
 
+    /// How many streams this side is still holding state for.
+    ///
+    /// Internal so a leak is observable from a test. A slot that is never
+    /// released is not a slow degradation: at `maxConcurrentStreams` the next
+    /// OPEN throws and the whole session ends.
+    var retainedStreamStateCount: Int { mux.retainedStreamStateCount }
+
     /// Which Mac this session is with, taken from the `HELLO` it opened with
     /// and — crucially — cross-checked against the TLS-PSK identity it actually
     /// negotiated before this session is allowed to carry anything. See
@@ -222,7 +229,27 @@ public actor BridgeResponder {
     }
 
     private func handle(_ frame: Frame) async throws {
-        for event in try mux.receive(frame) {
+        // ONE STREAM'S PROBLEM MUST NOT BE THE SESSION'S.
+        //
+        // Running out of slots used to throw out of here, out of the run loop,
+        // and end the whole bridge — so a single OPEN too many took every live
+        // stream with it. Refusing that one stream is both correct and far less
+        // destructive: the Mac sees its flow closed and retries, which is what
+        // it already does for a destination that will not answer.
+        //
+        // Worth keeping even though the leak that used to reach this limit is
+        // fixed. If anything ever exhausts the slots again, the failure should
+        // be a slow one that says so, not an abrupt disconnection.
+        let events: [MuxEvent]
+        do {
+            events = try mux.receive(frame)
+        } catch MuxError.streamLimitReached where frame.kind == .open {
+            Logger(subsystem: UpLinkIdentifiers.logSubsystem, category: "mux")
+                .error("stream limit reached — refusing stream \(frame.streamID, privacy: .public)")
+            try? await write(Frame(kind: .close, streamID: frame.streamID))
+            return
+        }
+        for event in events {
             switch event {
             case .unpairedByPeer:
                 for (_, observer) in unpairObservers { observer() }
@@ -495,7 +522,21 @@ public actor BridgeResponder {
             }
         }
 
+        // THE MUX HAS TO BE TOLD, and this line was missing.
+        //
+        // `closeStream` tears down the pipes, the pump and the connection — but
+        // not the multiplexer's own record of the stream. `failStream` removes
+        // it; this path did not, so every stream the DESTINATION closed first
+        // leaked a slot permanently: a server ending a keep-alive, a
+        // `Connection: close`, any ordinary server-initiated close.
+        //
+        // Nothing reclaimed it. The Mac's reciprocal close throws
+        // `unknownStream` and returns early, so no CLOSE comes back either. At
+        // `maxConcurrentStreams` the next OPEN throws and the whole session
+        // ends — which is a bridge that browses happily for tens of minutes and
+        // then dies for no visible reason, reconnects, and does it again.
         try? await write(Frame(kind: .close, streamID: streamID))
+        _ = try? mux.receive(Frame(kind: .close, streamID: streamID))
         await closeStream(streamID)
     }
 

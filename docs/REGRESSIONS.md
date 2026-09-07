@@ -1591,3 +1591,43 @@ working normally — trading this bug for a worse one.
 own trigger can never correct itself. Require the condition to persist for
 longer than any transient that could produce it, and be sure the test would
 still be true a minute later.
+
+## The session died at 4,096 streams, 2026-08-22
+
+Reported as: the bridge carries traffic normally for tens of minutes of
+browsing, then the session ends for no visible reason, reconnects, and works
+again.
+
+When the **destination** closed first — any server-initiated close, an ended
+keep-alive, a `Connection: close` response — the phone wrote a CLOSE frame and
+tore down its pipes, pump and connection, but never removed the stream from its
+own `Multiplexer`. `failStream` does exactly that removal, three lines away;
+this path did not.
+
+Nothing else reclaimed it either: the Mac's reciprocal close throws
+`unknownStream` and returns early, so no CLOSE ever came back. Every
+server-closed stream leaked one slot, permanently, for the life of the session.
+
+At `maxConcurrentStreams` the next OPEN threw `streamLimitReached`, which
+propagated out of the responder's run loop and ended the whole bridge. A busy
+page opens dozens of connections and servers close most idle ones, so the limit
+is reachable in well under an hour of ordinary use — which is exactly the
+reported shape.
+
+Two changes:
+
+- `pumpFromDestination` now tells the multiplexer, as `failStream` always has.
+- Hitting the limit refuses **one stream** rather than throwing. One stream's
+  problem must not be the session's, and the Mac already retries a flow whose
+  destination will not answer. Kept even though the leak that reached the limit
+  is fixed: if anything exhausts the slots again, it should degrade and say so
+  rather than disconnect abruptly.
+
+| Test | Guards against |
+| --- | --- |
+| `ResponderStreamLeakRegressionTests` | A destination closing first leaking a slot. One stream proves the mechanism; twenty-five prove it is not merely lag. Both were watched red against the real code first — they failed by timing out at a non-zero retained count, and pass in three milliseconds once the slot is released. |
+
+**Rule this encodes.** Two paths that end the same resource must release it the
+same way. Here one did and one did not, three lines apart, and the difference
+was invisible because both wrote the same frame — the missing half was the
+*local* bookkeeping, which no message on the wire reveals.

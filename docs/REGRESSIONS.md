@@ -2069,9 +2069,14 @@ grow and the dial slides down to wherever the leftover space puts it.
 Disconnecting brings it back and the dial rises. The movement was real, the
 cause was layout, and no amount of work on the ring itself could have fixed it.
 
-The dial is now first in the stack under a fixed top padding, with all the give
-below it. Nothing above it changes, so its position cannot. The caption also
-reserves room for the longest thing it says, so the controls stop hopping.
+Pinning it to the top held it still but sat it too high, so the fix went the
+other way: everything **below** it is given a fixed footprint. The caption
+reserves room for its longest wording, the controls reserve room for two
+buttons — waiting offers Try Again as well as Turn Off — and the paired-Macs
+list is always on screen. With the space below constant, the two spacers are
+constant, and a centred dial cannot move.
 
 **Rule this encodes.** A view that appears to animate may simply be being
-pushed. Before changing what a thing draws, check what decides where it sits.
+pushed. Before changing what a thing draws, check what decides where it sits —
+and if it must be both centred and still, the way to get there is to stop the
+things around it changing size.

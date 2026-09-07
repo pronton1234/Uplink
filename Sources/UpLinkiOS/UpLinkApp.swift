@@ -30,33 +30,41 @@ struct ContentView: View {
             ZStack {
                 backgroundGradient.ignoresSafeArea()
 
-                // THE DIAL IS PINNED TO THE TOP, and this is the whole fix
-                // for a circle that appeared to move on its own.
+                // THE DIAL IS CENTRED AND STATIONARY, which needed both
+                // halves to be true at once.
                 //
                 // It used to float between two `Spacer`s with everything that
                 // changes size underneath it: the caption runs one to four
                 // lines depending on the state, the controls are one button or
-                // two, and the paired-Macs list disappears entirely while
+                // two, and the paired-Macs list disappeared entirely while
                 // bridging. Every one of those squeezed or released the
-                // spacers, and the dial slid to wherever the leftover space
-                // put it — dropping on connect, when the list vanished and
-                // there was most room below, and rising again on disconnect.
+                // spacers, and the dial slid to wherever the leftover space put
+                // it — dropping on connect, when the list vanished and there
+                // was most room below, and rising again on disconnect.
                 //
-                // Nothing above the dial changes now, so its position cannot.
-                // All the give is below it, where the Spacer absorbs it.
+                // Pinning it to the top held it still but sat it too high. So
+                // instead everything BELOW it is given a fixed footprint: the
+                // caption reserves room for its longest wording, the controls
+                // reserve room for two buttons, and the paired-Macs list is
+                // always present. With the space below constant, the two
+                // spacers are constant, and a centred dial cannot move.
                 VStack(spacing: 0) {
+                    Spacer(minLength: 0)
+
                     StatusDial(screen: controller.screen)
-                        .padding(.top, 24)
 
                     StatusCaption(screen: controller.screen)
-                        // Room reserved for the longest thing it says, so the
-                        // controls do not hop up and down either.
-                        .frame(minHeight: 86, alignment: .top)
+                        .frame(height: 86, alignment: .top)
                         .padding(.top, 22)
 
-                    Spacer(minLength: 12)
+                    Spacer(minLength: 0)
 
                     primaryControl
+                        // Two buttons' worth, always. Waiting offers Try Again
+                        // as well as Turn Off, and the arrival of a second
+                        // button used to lift everything above it.
+                        .frame(height: 104, alignment: .bottom)
+
                     peerSection
                         .padding(.top, 22)
                 }
@@ -172,40 +180,43 @@ struct ContentView: View {
 
     @ViewBuilder
     private var peerSection: some View {
-        if !controller.state.isConnected {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Paired Macs")
-                    .font(.footnote.weight(.semibold))
+        // ALWAYS SHOWN. It used to be hidden while bridging, which is the
+        // single largest thing that changed size on this screen and the main
+        // reason the dial appeared to move on its own. It is also perfectly
+        // reasonable to see which Mac you are bridging to while you are
+        // bridging to it.
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Paired Macs")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.secondary)
+
+            if controller.pairedDevices.isEmpty {
+                Text("No Macs yet. Open UpLink on your Mac and pair to get started.")
+                    .font(.footnote)
                     .foregroundStyle(.secondary)
-
-                if controller.pairedDevices.isEmpty {
-                    Text("No Macs yet. Start the UpLink network on your Mac and pair to get started.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .padding(.vertical, 10)
-                        .padding(.horizontal, 14)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
-                } else {
-                    ForEach(controller.pairedDevices) { device in
-                        HStack {
-                            Image(systemName: "laptopcomputer")
-                            Text(device.name)
-                            Spacer()
-                            Image(systemName: "checkmark.seal.fill")
-                                .foregroundStyle(.green)
-                                .accessibilityLabel("Paired")
-                        }
-                        .padding(.vertical, 10)
-                        .padding(.horizontal, 14)
-                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
+                    .padding(.vertical, 10)
+                    .padding(.horizontal, 14)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
+            } else {
+                ForEach(controller.pairedDevices) { device in
+                    HStack {
+                        Image(systemName: "laptopcomputer")
+                        Text(device.name)
+                        Spacer()
+                        Image(systemName: "checkmark.seal.fill")
+                            .foregroundStyle(.green)
+                            .accessibilityLabel("Paired")
                     }
+                    .padding(.vertical, 10)
+                    .padding(.horizontal, 14)
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
                 }
-
-                Button("Pair a Mac…") { controller.isPairing = true }
-                    .font(.footnote.weight(.semibold))
-                    .padding(.top, 2)
             }
+
+            Button("Pair a Mac…") { controller.isPairing = true }
+                .font(.footnote.weight(.semibold))
+                .padding(.top, 2)
         }
     }
 }

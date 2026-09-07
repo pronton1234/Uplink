@@ -35,7 +35,9 @@ struct ContentView: View {
                     StatusDial(state: controller.state)
                     StatusCaption(state: controller.state)
                     StartProgressBanner(
-                        step: controller.startStep, outcome: controller.macOutcome
+                        step: controller.startStep,
+                        outcome: controller.macOutcome,
+                        isConnected: controller.state.isConnected
                     )
                     .animation(.easeInOut(duration: 0.25), value: controller.startStep)
                     Spacer(minLength: 0)
@@ -215,6 +217,8 @@ struct StartProgressBanner: View {
 
     let step: BridgeController.StartStep
     let outcome: ControlOutcome?
+    /// Nothing in progress can outrank a bridge that is already up.
+    let isConnected: Bool
 
     var body: some View {
         if let text {
@@ -238,7 +242,13 @@ struct StartProgressBanner: View {
         }
     }
 
-    private var text: String? {
+    /// THE DIAL IS THE TRUTH ONCE THERE IS A SESSION. A step still finishing
+    /// underneath a live bridge is bookkeeping, not news, and reporting it told
+    /// the user the phone was still trying to reach a Mac it was already
+    /// talking to.
+    private var text: String? { isConnected ? nil : stepText }
+
+    private var stepText: String? {
         switch step {
         case .askingMac:
             "Asking your Mac to start its network…"
@@ -389,10 +399,11 @@ struct StatusCaption: View {
             // The warning that makes the whole egress-reporting path worth it.
             "Traffic is not going over cellular, so you're not bypassing anything. Check that cellular data is on."
         case .waitingForMac:
-            // The one instruction that matters, and the one the old copy got
-            // wrong: nothing is "found automatically" any more. The cable is
-            // the whole mechanism.
-            "Join your Mac's UpLink network — tap Connect and this app does it. You can lock your phone once it's bridging."
+            // Says what is actually happening, which the old copy did not.
+            // It read "tap Connect and this app does it" at a user who had
+            // already tapped Connect — instructions for a step that was over,
+            // on a screen that then never changed again.
+            "Your Mac has been asked to start its network, and this keeps asking until it does. You can lock your phone."
         case .idle:
             "Turn UpLink on, then start the UpLink network from your Mac's menu bar."
         case .needsPermission:

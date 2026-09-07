@@ -592,9 +592,19 @@ final class BridgeController {
     }
 
     /// Joins, retrying while the Mac's network is still coming up.
-    private func joinWithRetry(passphrase: String, attempts: Int) async throws {
+    /// - Parameter whileWorthTrying: asked before every attempt. **The join
+    ///   outlives its own reason otherwise.** A retry loop that runs for forty
+    ///   seconds does not notice the bridge coming up in second three, so the
+    ///   phone went on joining a network it was already on and the screen went
+    ///   on saying "joining" over a live session.
+    private func joinWithRetry(
+        passphrase: String,
+        attempts: Int,
+        whileWorthTrying: () -> Bool = { true }
+    ) async throws {
         var lastError: Error?
         for attempt in 1 ... max(1, attempts) {
+            guard whileWorthTrying() else { return }
             do {
                 try await AccessPointJoin.join(passphrase: passphrase)
                 return
@@ -690,7 +700,14 @@ final class BridgeController {
 
         startStep = .joiningNetwork
         do {
-            try await joinWithRetry(passphrase: password, attempts: 20)
+            try await joinWithRetry(passphrase: password, attempts: 20) { [weak self] in
+                guard let self else { return false }
+                // The bridge forming is the whole point of this loop. Carrying
+                // on after it has formed is what left "Joining its network…" on
+                // screen over a working session.
+                if case .connected = self.state { return false }
+                return !self.userTurnedOff
+            }
             diagnostics.write("re-ask: joined the Mac's network")
         } catch {
             diagnostics.write("re-ask: join failed — \(error)")

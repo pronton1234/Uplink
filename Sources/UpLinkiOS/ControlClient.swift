@@ -5,34 +5,46 @@ import OSLog
 
 /// Asks the Mac to start or stop hosting, over the network the two share.
 ///
-/// **Three routes, raced, because one was not dependable.** Bonjour discovery
-/// needs Local Network permission on iOS, and a denial is *silent* — the browse
-/// simply never returns a result, which from here is indistinguishable from
-/// there being no Mac at all. Anything that has to be reliable cannot have that
-/// as its only path.
-///
-/// So all three are tried at once and the first to answer wins:
+/// **Four routes, raced, because none of them is dependable alone.**
 ///
 /// 1. **The hosted gateway.** While the Mac is hosting it is always at
 ///    `192.168.2.1`, and the phone is on that network by definition at the
-///    moment it wants to *stop*. No discovery, no permission.
+///    moment it wants to *stop*. No discovery.
 /// 2. **The last address that worked.** Remembered across launches, so a desk
-///    that worked once keeps working.
-/// 3. **Bonjour.** The only route that finds a Mac whose address is unknown,
-///    and the one that needs permission.
+///    that worked once keeps working. Useless the first time, by definition.
+/// 3. **Bonjour.** The only route that can find a Mac never seen before — and
+///    the least reliable thing in the system. iOS gates it behind Local Network
+///    permission and a denial is *silent*: the browse simply never returns a
+///    result, which from here is indistinguishable from there being no Mac.
+///    Plenty of ordinary networks filter multicast DNS as well.
+/// 4. **A sweep of this phone's own subnet**, on the fixed control port. This is
+///    what makes a first connection work on a network where discovery does not.
+///    The Mac is right there and reachable; the phone simply has to try the
+///    addresses instead of asking who is present.
 ///
-/// **Best effort, never a gate.** Failing to reach the Mac is the normal case in
-/// a car, where it is already hosting unasked, so the caller carries on.
+/// **A phone with no local network is answered instantly and truthfully.** On
+/// cellular alone there is nothing to send over and nothing to wait for — and
+/// nothing is wrong: that is a car, where the Mac has no network either and is
+/// already hosting unasked. Spending eight seconds discovering this in front of
+/// a button someone just pressed was the worst of both.
 final class ControlClient: NSObject, @unchecked Sendable {
 
     private let log = Logger(subsystem: UpLinkIdentifiers.logSubsystem, category: "control")
     private let queue = DispatchQueue(label: "com.uplink.app.control")
     private static let lastAddressKey = "UpLinkLastControlAddress"
 
+    /// How many sweep connections to open at once.
+    ///
+    /// A whole `/24` opened simultaneously is a burst iOS throttles; in waves it
+    /// is barely noticeable and finishes in about a second either way.
+    private static let sweepWave = 48
+    private static let sweepWaveInterval: TimeInterval = 0.2
+
     private var browser: NWBrowser?
     private var connections: [NWConnection] = []
-    private var waiter: CheckedContinuation<Bool, Never>?
+    private var waiter: CheckedContinuation<ControlOutcome, Never>?
     private var timeout: DispatchWorkItem?
+    private var generation = 0
 
     /// The address the Mac last answered on, if any.
     private var lastKnownAddress: String? {
@@ -40,38 +52,82 @@ final class ControlClient: NSObject, @unchecked Sendable {
         set { UserDefaults.standard.set(newValue, forKey: Self.lastAddressKey) }
     }
 
-    /// Sends one command, returning whether it was delivered.
+    /// Sends one command, reporting what became of it.
     ///
     /// - Parameter timeoutSeconds: bounded because this sits in front of an
     ///   action the user is waiting on. The direct routes answer in
-    ///   milliseconds when they work; the budget is really for Bonjour.
-    func send(_ command: ControlCommand, timeoutSeconds: TimeInterval = 8) async -> Bool {
-        await withCheckedContinuation { continuation in
+    ///   milliseconds when they work; the budget is for discovery and the sweep.
+    func send(_ command: ControlCommand, timeoutSeconds: TimeInterval = 8) async -> ControlOutcome {
+        // ANSWERED WITHOUT DIALLING, when there is provably nothing to dial.
+        // This is the normal case in a car and it is not a failure.
+        guard let local = LocalInterface.wifiIPv4() else {
+            log.error("control: this phone has no Wi-Fi, so there is no path to the Mac")
+            PhoneDiagnosticLog.shared.write("control: phone not on Wi-Fi — no path to the Mac")
+            return .noSharedNetwork
+        }
+
+        return await withCheckedContinuation { continuation in
             queue.async { [self] in
-                guard waiter == nil else { return continuation.resume(returning: false) }
+                // LOGGED, because this used to be reported to the caller as
+                // "no Mac reachable", which is a different fact and not a true
+                // one. Two sends overlap whenever the app foregrounds while a
+                // tap is still racing.
+                guard waiter == nil else {
+                    log.error("control: a send is already in flight — refusing a second")
+                    PhoneDiagnosticLog.shared.write("control: refused a second overlapping send")
+                    return continuation.resume(returning: .noAnswer)
+                }
                 waiter = continuation
+                generation &+= 1
+                let generation = generation
 
                 let work = DispatchWorkItem { [self] in
                     log.error("control: no route to the Mac answered")
-                    PhoneDiagnosticLog.shared.write("control: no route to the Mac answered")
-                    finish(false)
+                    PhoneDiagnosticLog.shared.write(
+                        "control: on \(local.ip), swept \(local.netmask) — nothing answered"
+                    )
+                    finish(.noAnswer)
                 }
                 timeout = work
                 queue.asyncAfter(deadline: .now() + timeoutSeconds, execute: work)
 
-                // Route 1 and 2: no discovery, no permission, usually instant.
+                // Routes 1 and 2: no discovery, usually instant.
                 dial(host: ControlChannel.hostedGateway, sending: command)
                 if let remembered = lastKnownAddress, remembered != ControlChannel.hostedGateway {
                     dial(host: remembered, sending: command)
                 }
 
-                // Route 3: the only one that can find an unknown address.
+                // Route 3: finds an address nobody knows — when it is allowed to.
                 startBrowsing(sending: command)
+
+                // Route 4: finds it when route 3 is not allowed to.
+                startSweep(from: local, sending: command, generation: generation)
             }
         }
     }
 
     // MARK: On the control queue
+
+    /// Tries every address on this phone's subnet, nearest first, in waves.
+    ///
+    /// The route that does not depend on being allowed to discover anything.
+    private func startSweep(
+        from local: LocalInterface.Address, sending command: ControlCommand, generation: Int
+    ) {
+        let candidates = SubnetSweep.candidates(address: local.ip, netmask: local.netmask)
+        guard !candidates.isEmpty else { return }
+        log.error("control: sweeping \(candidates.count, privacy: .public) addresses on this subnet")
+
+        for (index, wave) in stride(from: 0, to: candidates.count, by: Self.sweepWave).enumerated() {
+            let slice = Array(candidates[wave..<min(wave + Self.sweepWave, candidates.count)])
+            queue.asyncAfter(deadline: .now() + Double(index) * Self.sweepWaveInterval) { [self] in
+                // Abandoned the moment anything answers, or the attempt is
+                // replaced: the later waves are pure cost once a route is home.
+                guard self.generation == generation, waiter != nil else { return }
+                for host in slice { dial(host: host, sending: command) }
+            }
+        }
+    }
 
     private func startBrowsing(sending command: ControlCommand) {
         let browser = NWBrowser(
@@ -129,16 +185,36 @@ final class ControlClient: NSObject, @unchecked Sendable {
                         self.log.error("control: send failed — \(error.localizedDescription, privacy: .public)")
                         return
                     }
-                    // Remembered only on success, so a route that never worked
-                    // is not tried first forever.
-                    if let host { self.lastKnownAddress = host }
-                    self.log.error("control: delivered \(String(describing: command), privacy: .public)")
-                    PhoneDiagnosticLog.shared.write("control: delivered \(command)")
-                    self.finish(true)
+                    // LEARNED, from whichever route actually worked.
+                    //
+                    // This is what made route 2 dead code. Only `dial(host:)`
+                    // passed a name, and the only name it ever succeeded with
+                    // was the hosted gateway — which route 2 then skips, since
+                    // route 1 already covers it. So "the last address that
+                    // worked" could never hold the Mac's address on an ordinary
+                    // network, which is the one place it would have helped. A
+                    // Bonjour success knows the address; it simply was not
+                    // asked for it.
+                    self.remember(host ?? Self.address(of: connection))
+                    self.log.error("control: delivered \(String(describing: command), privacy: .public) to \(String(describing: endpoint), privacy: .public)")
+                    PhoneDiagnosticLog.shared.write("control: delivered \(command) to \(endpoint)")
+                    self.finish(.delivered)
                 })
-            case .failed, .cancelled:
-                // One route failing says nothing: the others are still running,
-                // and the timeout is what decides.
+            case .failed:
+                // CANCELLED, not merely dropped. A sweep opens hundreds of
+                // these and all but one of them fail; a failed NWConnection
+                // left alone keeps a socket and a retry timer, and two hundred
+                // of those is how an app gets killed for memory.
+                connection.cancel()
+            case let .waiting(error):
+                // Only for the routes that were asked for by name: a sweep puts
+                // hundreds of these in the log and says nothing. The one that
+                // matters reads `EHOSTUNREACH`, which is what Local Network
+                // permission denied looks like from here.
+                if let host, host == ControlChannel.hostedGateway || host == self.lastKnownAddress {
+                    self.log.error("control: \(host, privacy: .public) waiting — \(String(describing: error), privacy: .public)")
+                }
+            case .cancelled:
                 break
             default:
                 break
@@ -147,7 +223,38 @@ final class ControlClient: NSObject, @unchecked Sendable {
         connection.start(queue: queue)
     }
 
-    private func finish(_ delivered: Bool) {
+    /// Keeps an address worth trying first next time.
+    ///
+    /// The hosted gateway is deliberately not kept: route 1 already dials it
+    /// every time, so storing it only overwrites an address that was useful
+    /// with one that adds nothing.
+    private func remember(_ host: String?) {
+        guard let host, host != ControlChannel.hostedGateway else { return }
+        lastKnownAddress = host
+    }
+
+    /// The address a connection actually reached, for a route that was handed
+    /// an endpoint rather than a name.
+    private static func address(of connection: NWConnection) -> String? {
+        guard case let .hostPort(host, _)? = connection.currentPath?.remoteEndpoint else {
+            return nil
+        }
+        switch host {
+        case let .ipv4(address):
+            return "\(address)"
+        case let .ipv6(address):
+            // Scoped forms ("fe80::1%en0") are not dialable as written later,
+            // and a link-local address is not stable across joins anyway.
+            let text = "\(address)"
+            return text.contains("%") ? nil : text
+        case let .name(name, _):
+            return name
+        @unknown default:
+            return nil
+        }
+    }
+
+    private func finish(_ outcome: ControlOutcome) {
         timeout?.cancel()
         timeout = nil
         browser?.cancel()
@@ -156,6 +263,6 @@ final class ControlClient: NSObject, @unchecked Sendable {
         connections.removeAll()
         let continuation = waiter
         waiter = nil
-        continuation?.resume(returning: delivered)
+        continuation?.resume(returning: outcome)
     }
 }

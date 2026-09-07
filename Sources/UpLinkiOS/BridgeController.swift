@@ -43,6 +43,39 @@ final class BridgeController {
     private(set) var state: BridgeState = .idle
     private(set) var pairedDevices: [PairedDevice] = []
 
+    /// How far a start has got, so that a tap is visibly doing something.
+    ///
+    /// **Because a tap that has left the phone looked identical to one that had
+    /// not.** Reaching the Mac takes up to eight seconds and joining the network
+    /// it then raises can take forty more, and for all of that the screen said
+    /// only "Ready" — nothing moved, nothing named a step. So the button was
+    /// pressed again, and again, each press racing the last. This is the
+    /// difference between a product that is slow and one that appears broken.
+    private(set) var startStep: StartStep = .idle
+
+    /// What became of the last request sent to the Mac.
+    ///
+    /// `nil` until one has been sent. Reported in full rather than as a
+    /// yes/no, because "could not reach the Mac" covered two situations calling
+    /// for opposite things from the person holding the phone: a phone on
+    /// cellular alone, where no route could ever have worked and none is needed
+    /// — the Mac is alone too and raises its access point by itself — and a
+    /// phone on the same Wi-Fi as the Mac with something in the way.
+    private(set) var macOutcome: ControlOutcome?
+
+    enum StartStep: Equatable, Sendable {
+        /// Nothing in flight. The button is live.
+        case idle
+        /// Asking the Mac to raise its access point.
+        case askingMac
+        /// Joining the network the Mac hosts.
+        case joiningNetwork
+        /// Bringing the tunnel up.
+        case startingTunnel
+
+        var isBusy: Bool { self != .idle }
+    }
+
     /// True while the pairing sheet is up and the user is typing the code they
     /// read off the Mac.
     var isPairing = false
@@ -79,6 +112,21 @@ final class BridgeController {
     func connectIfReady() async {
         guard !userTurnedOff else { return }
         guard !pairedDevices.isEmpty, networkPassword != nil else { return }
+
+        // OPENING THE APP IS ALSO A RETRY, and it was not one.
+        //
+        // Once the first attempt left `state` at `.waitingForMac` this returned
+        // early forever: the guard below only admitted `.idle`. So a phone that
+        // had asked once and failed to land never asked again — not on the next
+        // launch, not on the next foreground — and the only control on screen
+        // by then was Turn Off, which sends the *opposite* command. Pressing the
+        // button repeatedly, as the user did, told the Mac to stop.
+        if case .waitingForMac = state {
+            lastMacAsk = nil
+            await reachForTheMac()
+            return
+        }
+
         guard case .idle = state else { return }
         diagnostics.write("auto-connect: paired Mac and password present")
         await startBridge()
@@ -332,6 +380,10 @@ final class BridgeController {
     /// something before any pairing exists, so the listener must come up
     /// unpaired and refuse every handshake until a code is typed.
     func startBridge() async {
+        // ONE TAP AT A TIME. Re-tapping while a request is in flight used to
+        // start a second join racing the first; the screen gave no sign the
+        // first had gone anywhere, so re-tapping was the reasonable thing to do.
+        guard !startStep.isBusy else { return }
         userTurnedOff = false
         do {
             await prepare()
@@ -356,12 +408,20 @@ final class BridgeController {
             //
             // Never a gate: not reaching the Mac is the normal case in the very
             // situation this product exists for.
-            let asked = await macControl.send(.raiseAccessPoint)
-            diagnostics.write(asked
-                ? "control: asked the Mac to start hosting"
-                : "control: no Mac reachable to ask — it may already be hosting")
+            startStep = .askingMac
+            let outcome = await macControl.send(.raiseAccessPoint)
+            macOutcome = outcome
+            switch outcome {
+            case .delivered:
+                diagnostics.write("control: asked the Mac to start hosting")
+            case .noSharedNetwork:
+                diagnostics.write("control: no shared network — the Mac hosts on its own")
+            case .noAnswer:
+                diagnostics.write("control: nothing answered on this network")
+            }
 
             if let password = networkPassword {
+                startStep = .joiningNetwork
                 do {
                     // Retried, because raising takes several seconds: measured
                     // 2026-08-20, bridge100 appeared about ten seconds after the
@@ -405,6 +465,7 @@ final class BridgeController {
             // no snapshot to go stale.
             proto.providerConfiguration = [:]
 
+            startStep = .startingTunnel
             manager.protocolConfiguration = proto
             manager.localizedDescription = "UpLink"
             manager.isEnabled = true
@@ -422,8 +483,12 @@ final class BridgeController {
             // show a connection that did not exist.
             state = .waitingForMac
             startStatusPolling()
+            // The steps are done: what happens next is the Mac dialling in,
+            // and `state` is what reports that.
+            startStep = .idle
             watchTunnelComesUp()
         } catch {
+            startStep = .idle
             state = .failed(error.localizedDescription)
         }
     }
@@ -434,6 +499,11 @@ final class BridgeController {
 
     func disconnect() {
         userTurnedOff = true
+        startStep = .idle
+        // Cancelled, or a re-ask already in flight would go on joining the very
+        // network the user just asked to leave.
+        reachTask?.cancel()
+        reachTask = nil
         statusTask?.cancel()
         statusTask = nil
         missedStatusReplies = 0
@@ -455,10 +525,10 @@ final class BridgeController {
         // request frequently never left.
         let task = UIApplication.shared.beginBackgroundTask(withName: "uplink.lower")
         Task { [macControl, diagnostics] in
-            let asked = await macControl.send(.lowerAccessPoint)
-            diagnostics.write(asked
+            let outcome = await macControl.send(.lowerAccessPoint)
+            diagnostics.write(outcome.delivered
                 ? "control: asked the Mac to stop hosting"
-                : "control: could not reach the Mac to stop it — its own guard will")
+                : "control: could not reach the Mac to stop it (\(outcome)) — its own guard will")
 
             // ONLY NOW. Leaving is what takes the path away, so it happens
             // after the request has either landed or given up.
@@ -546,6 +616,7 @@ final class BridgeController {
             while !Task.isCancelled {
                 await self?.refreshStatus()
                 await self?.restartTunnelIfItDiedOnItsOwn()
+                self?.reachForTheMacIfDue()
                 try? await Task.sleep(for: .seconds(1))
             }
         }
@@ -564,6 +635,68 @@ final class BridgeController {
     /// retried once a second forever. Never fires after a deliberate Turn Off:
     /// `userTurnedOff` is exactly the difference between "it stopped" and "it
     /// was stopped".
+    /// When the Mac was last asked to host.
+    private var lastMacAsk: Date?
+
+    /// Longer than the Mac's own 45-second cooldown between raises.
+    ///
+    /// Asking faster than that cannot make it host any sooner — the second
+    /// request is refused — and raising is not idempotent, so a request that
+    /// *did* get through early would tear down an access point that was in the
+    /// middle of coming up.
+    private static let reAskInterval: TimeInterval = 60
+
+    /// Keeps asking, for as long as the phone is waiting for a Mac.
+    ///
+    /// **The gap this closes is the one that made the button look dead.** The
+    /// Mac was asked exactly once, inside the first `startBridge()`. If that
+    /// raise worked but the join missed its window — which it does, because the
+    /// access point takes about ten seconds to appear and the Mac takes it back
+    /// down fifty seconds later — the phone settled into "waiting for your Mac"
+    /// and never asked again. Nothing on screen said so, and the only control
+    /// left was Turn Off.
+    ///
+    /// Deliberately does **not** restart the tunnel. The listener is already
+    /// armed and the pairing is already loaded; what is missing is the phone
+    /// being on the Mac's network, and that is all this goes after.
+    /// Starts a re-ask if one is due, without holding up the status poll.
+    ///
+    /// **Not awaited from the poll loop, deliberately.** A re-ask runs for up to
+    /// forty seconds; awaiting it inline would stop the once-a-second status
+    /// refresh for that whole time, so the screen would freeze exactly while the
+    /// interesting thing was happening.
+    private func reachForTheMacIfDue() {
+        guard reachTask == nil else { return }
+        reachTask = Task { @MainActor [weak self] in
+            await self?.reachForTheMac()
+            self?.reachTask = nil
+        }
+    }
+
+    private var reachTask: Task<Void, Never>?
+
+    private func reachForTheMac() async {
+        guard !userTurnedOff, case .waitingForMac = state, !startStep.isBusy else { return }
+        guard let password = networkPassword else { return }
+        if let lastMacAsk, Date().timeIntervalSince(lastMacAsk) < Self.reAskInterval { return }
+        lastMacAsk = Date()
+
+        startStep = .askingMac
+        defer { startStep = .idle }
+
+        let outcome = await macControl.send(.raiseAccessPoint)
+        macOutcome = outcome
+        diagnostics.write("re-ask: \(outcome)")
+
+        startStep = .joiningNetwork
+        do {
+            try await joinWithRetry(passphrase: password, attempts: 20)
+            diagnostics.write("re-ask: joined the Mac's network")
+        } catch {
+            diagnostics.write("re-ask: join failed — \(error)")
+        }
+    }
+
     private func restartTunnelIfItDiedOnItsOwn() async {
         guard !userTurnedOff, manager?.connection.status == .disconnected else { return }
         guard case .waitingForMac = state else { return }

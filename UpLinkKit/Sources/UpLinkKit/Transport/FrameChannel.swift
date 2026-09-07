@@ -117,5 +117,24 @@ public enum ChannelError: Error, Equatable, Sendable {
     /// Nothing is listening on that port. The ordinary "UpLink is not running
     /// on the phone yet" case, and worth retrying indefinitely.
     case connectionRefused
+    /// Nobody answered in time.
+    ///
+    /// **Split out of ``handshakeFailed`` because it was being counted as a
+    /// refusal.** A connect that times out means the peer was not reachable —
+    /// most often a phone that has not finished joining the network yet — and
+    /// that says nothing at all about the pairing. Three of them in a row made
+    /// the Mac announce that the phone's half of the pairing was gone and send
+    /// the user off to pair again, while the phone was still associating.
+    case timedOut(String)
     case versionMismatch(UInt16)
+
+    /// Whether this error means the peer answered and REFUSED us.
+    ///
+    /// The only kind worth giving up on: no amount of retrying fixes a pairing
+    /// the other side no longer holds. Everything else — nothing listening yet,
+    /// nothing answering yet — is transient by nature.
+    public var meansPeerRefusedUs: Bool {
+        if case .handshakeFailed = self { return true }
+        return false
+    }
 }

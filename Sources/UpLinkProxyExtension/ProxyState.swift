@@ -391,7 +391,14 @@ actor ProxyState {
                     //
                     // Without this the UI said "Connecting…" forever and the
                     // user had no way to learn that re-pairing was the fix.
-                    if case ChannelError.handshakeFailed = error {
+                    //
+                    // A TIMEOUT IS NOT A REFUSAL, and it was being counted as
+                    // one. The connect and write deadlines used to raise
+                    // `handshakeFailed` too, so three dials at a phone that had
+                    // not finished joining the network — the ordinary case
+                    // seconds after the access point comes up — declared the
+                    // pairing gone and sent the user off to pair again.
+                    if (error as? ChannelError)?.meansPeerRefusedUs == true {
                         await self.noteHandshakeRejected()
                     } else {
                         await self.noteHandshakeAccepted()

@@ -431,7 +431,7 @@ public actor NWConnectionChannel: FrameChannel {
             // No cancellation needed: OneShot resumes at most once, so this
             // fires harmlessly if the connection already succeeded or failed.
             queue.asyncAfter(deadline: .now() + Self.connectTimeout) {
-                once.resume(throwing: ChannelError.handshakeFailed(
+                once.resume(throwing: ChannelError.timedOut(
                     "no connection within \(Int(Self.connectTimeout))s"
                 ))
             }
@@ -578,7 +578,7 @@ public actor NWConnectionChannel: FrameChannel {
             // rebuilt. Blocking here just moves the stall somewhere harder to
             // see.
             queue?.asyncAfter(deadline: .now() + Self.sendTimeout) {
-                once.resume(throwing: ChannelError.handshakeFailed(
+                once.resume(throwing: ChannelError.timedOut(
                     "write not acknowledged within \(Int(Self.sendTimeout))s — peer stopped reading"
                 ))
             }

@@ -183,7 +183,7 @@ actor NWDestinationConnection: DestinationConnection {
             // No cancellation needed: OneShot resumes at most once, so this
             // fires harmlessly if the dial already settled.
             queue.asyncAfter(deadline: .now() + Self.connectTimeout) {
-                once.resume(throwing: ChannelError.handshakeFailed(
+                once.resume(throwing: ChannelError.timedOut(
                     "destination did not answer within \(Int(Self.connectTimeout))s"
                 ))
             }

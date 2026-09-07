@@ -2051,3 +2051,27 @@ the user cannot unsee.
 **Rule this encodes.** A screen assembled from independent opinions will
 eventually hold two of them at once. The fix is not better copy in three places;
 it is one place, and tests that read the whole screen rather than one line.
+
+## The circle that moved was not the circle, 2026-09-07
+
+Reported after the trim was removed and the ring made static: the dial still
+dips down on connect and rises on disconnect.
+
+Nothing was animating the circle. It floated between two `Spacer`s with three
+things underneath it that all change size:
+
+- the caption runs one to four lines depending on the state
+- the controls are one button, or two while waiting
+- the paired-Macs list **disappears entirely** while bridging
+
+Connecting removes the list, which is the largest of the three, so the spacers
+grow and the dial slides down to wherever the leftover space puts it.
+Disconnecting brings it back and the dial rises. The movement was real, the
+cause was layout, and no amount of work on the ring itself could have fixed it.
+
+The dial is now first in the stack under a fixed top padding, with all the give
+below it. Nothing above it changes, so its position cannot. The caption also
+reserves room for the longest thing it says, so the controls stop hopping.
+
+**Rule this encodes.** A view that appears to animate may simply be being
+pushed. Before changing what a thing draws, check what decides where it sits.

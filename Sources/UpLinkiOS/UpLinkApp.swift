@@ -30,13 +30,35 @@ struct ContentView: View {
             ZStack {
                 backgroundGradient.ignoresSafeArea()
 
-                VStack(spacing: 28) {
-                    Spacer(minLength: 12)
+                // THE DIAL IS PINNED TO THE TOP, and this is the whole fix
+                // for a circle that appeared to move on its own.
+                //
+                // It used to float between two `Spacer`s with everything that
+                // changes size underneath it: the caption runs one to four
+                // lines depending on the state, the controls are one button or
+                // two, and the paired-Macs list disappears entirely while
+                // bridging. Every one of those squeezed or released the
+                // spacers, and the dial slid to wherever the leftover space
+                // put it — dropping on connect, when the list vanished and
+                // there was most room below, and rising again on disconnect.
+                //
+                // Nothing above the dial changes now, so its position cannot.
+                // All the give is below it, where the Spacer absorbs it.
+                VStack(spacing: 0) {
                     StatusDial(screen: controller.screen)
+                        .padding(.top, 24)
+
                     StatusCaption(screen: controller.screen)
-                    Spacer(minLength: 0)
+                        // Room reserved for the longest thing it says, so the
+                        // controls do not hop up and down either.
+                        .frame(minHeight: 86, alignment: .top)
+                        .padding(.top, 22)
+
+                    Spacer(minLength: 12)
+
                     primaryControl
                     peerSection
+                        .padding(.top, 22)
                 }
                 .padding(.horizontal, 24)
                 .padding(.bottom, 24)

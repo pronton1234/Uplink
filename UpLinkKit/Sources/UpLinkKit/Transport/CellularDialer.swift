@@ -163,6 +163,20 @@ actor NWDestinationConnection: DestinationConnection {
     /// stream it belonged to hung until the Mac's own flow gave up, which is
     /// what filled the logs with `udp flow failed: The peer closed the flow`.
     func start(on queue: DispatchQueue) async throws {
+        // Cancelled on failure, for the same reason the peer channel is: a dial
+        // that throws leaves an NWConnection alive in `.waiting`, retrying on
+        // every path change. One per unreachable destination, for the life of
+        // the tunnel, inside an extension with a hard memory limit.
+        do {
+            try await connect(on: queue)
+        } catch {
+            connection.cancel()
+            throw error
+        }
+        pump()
+    }
+
+    private func connect(on queue: DispatchQueue) async throws {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             let once = OneShot<Void>(continuation)
 
@@ -190,7 +204,6 @@ actor NWDestinationConnection: DestinationConnection {
             }
             connection.start(queue: queue)
         }
-        pump()
     }
 
     /// Reports the interface this connection is **actually** using.

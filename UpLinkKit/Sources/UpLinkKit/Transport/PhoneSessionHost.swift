@@ -419,17 +419,27 @@ public actor PhoneSessionHost {
             // here — before a single byte of ours is exposed.
             try await channel.start(on: queue)
 
-            // The first frame says what this connection is for.
-            var decoder = FrameDecoder()
-            var first: Frame?
-            while first == nil {
-                guard let bytes = try await channel.receive() else {
-                    throw ChannelError.peerClosed
+            // The first frame says what this connection is for — ON A
+            // DEADLINE, because a connection that says nothing used to park
+            // this task forever.
+            //
+            // That is not hypothetical: a Mac dialling a phone that has not
+            // joined yet leaves abandoned connections behind, and when the
+            // phone does join they all complete TLS and are accepted here.
+            // Nobody ever writes a HELLO down them, so each one held a task and
+            // a socket for the life of the tunnel — inside an extension with a
+            // hard memory limit.
+            let (first, decoder) = try await withFlowDeadline("first frame") {
+                () -> (Frame, FrameDecoder) in
+                var decoder = FrameDecoder()
+                while true {
+                    guard let bytes = try await channel.receive() else {
+                        throw ChannelError.peerClosed
+                    }
+                    decoder.append(bytes)
+                    if let frame = try decoder.next() { return (frame, decoder) }
                 }
-                decoder.append(bytes)
-                first = try decoder.next()
             }
-            guard let first else { throw ChannelError.peerClosed }
 
             log.error("accept: TLS ok, first frame = \(String(describing: first.kind), privacy: .public)")
             PhoneDiagnosticLog.shared.write("accept: TLS ok, first frame = \(first.kind)")

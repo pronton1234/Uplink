@@ -390,6 +390,27 @@ public actor NWConnectionChannel: FrameChannel {
         isStarted = true
         self.queue = queue
 
+        // CANCELLED ON EVERY FAILING PATH, and it was not.
+        //
+        // Throwing out of here left the NWConnection alive: Network.framework
+        // holds a dial in `.waiting` and keeps retrying it whenever the path
+        // changes. So every timed-out dial became a ghost, and a Mac dialling a
+        // phone that has not joined yet makes one every seventeen seconds.
+        //
+        // They are not idle. When the phone finally joins, every ghost
+        // completes TLS at once and is accepted — and nothing ever writes a
+        // HELLO down them, so each parks a task and a socket on the phone for
+        // the life of the tunnel, pushing an extension with a 50 MB limit
+        // toward being killed.
+        do {
+            try await connect(on: queue)
+        } catch {
+            connection.cancel()
+            throw error
+        }
+    }
+
+    private func connect(on queue: DispatchQueue) async throws {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             let once = OneShot<Void>(continuation)
 

@@ -1697,3 +1697,28 @@ attempt in five, which reads exactly like "pairing sometimes just doesn't work".
 **Rule this encodes.** When a transport is replaced, every guard phrased in
 terms of the old one becomes a silent refusal rather than an error. Grep for the
 old transport's state, not just its API.
+
+## Timed-out dials left ghosts that filled the phone, 2026-08-22
+
+`NWConnectionChannel.start` threw on timeout **without cancelling the
+connection**. Network.framework holds such a dial in `.waiting` and keeps
+retrying it on every path change, so the connection outlives the throw.
+
+A Mac dialling a phone that has not joined yet makes one of these roughly every
+seventeen seconds (twelve-second timeout plus backoff). They are not idle: when
+the phone finally joins, **every ghost completes TLS at once** and is accepted
+by `PhoneSessionHost`. Nothing ever writes a HELLO down them, so each one parked
+a task and held a socket for the life of the tunnel — inside an iOS extension
+with a hard memory limit, which is a slow march toward being killed.
+
+`NWDestinationConnection.start` had the same omission, one per unreachable
+destination.
+
+Three changes: both `start` implementations cancel on every throwing path, and
+the phone's first-frame read is wrapped in `withFlowDeadline`, so a connection
+that says nothing is closed instead of parked forever.
+
+**Rule this encodes.** Throwing out of a function that created an OS resource
+does not release it. Anything holding a socket, a connection or a file needs its
+teardown on the failure path, not only the success one — and "it timed out"
+is a failure path.

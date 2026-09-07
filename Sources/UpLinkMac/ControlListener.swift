@@ -37,9 +37,18 @@ final class ControlListener: NSObject, @unchecked Sendable {
         queue.async { [self] in
             guard listener == nil else { return }
             do {
-                // An ephemeral port, published by name. Nothing needs to agree
-                // on a number when the service carries it.
-                let listener = try NWListener(using: .tcp)
+                // A FIXED port, and also advertised by name.
+                //
+                // Bonjour alone was not dependable enough: browsing needs Local
+                // Network permission on iOS and a denial is silent, so the
+                // phone could not tell "no Mac here" from "not allowed to
+                // look". A known port gives it two routes that need no
+                // discovery at all — the gateway of the network we host, and
+                // whatever address it last reached us on.
+                let listener = try NWListener(
+                    using: .tcp,
+                    on: NWEndpoint.Port(rawValue: ControlChannel.port) ?? .any
+                )
                 listener.service = NWListener.Service(
                     name: Host.current().localizedName ?? "UpLink Mac",
                     type: ControlChannel.serviceType

@@ -44,6 +44,28 @@ public enum ControlCommand: UInt8, Sendable, CaseIterable, Equatable {
 }
 
 public enum ControlChannel {
+
+    /// The port the Mac listens on for commands.
+    ///
+    /// **Fixed, so the phone can reach it without discovery.** Bonjour needs
+    /// Local Network permission on iOS, and a denial is silent — the browse
+    /// simply never returns a result, which is indistinguishable from there
+    /// being no Mac. Anything that must be reliable cannot have that as its
+    /// only route.
+    ///
+    /// With a known port there are two more, both permission-free: the access
+    /// point's gateway, which is where the Mac always is while it is hosting,
+    /// and the address the phone last reached it on.
+    public static let port: UInt16 = 50506
+
+    /// Where the Mac always is on the network it hosts.
+    ///
+    /// macOS gives `bridge100` the first address in the shared subnet, so a
+    /// phone that has joined can reach the Mac without discovering anything.
+    /// This is the route that makes *stopping* dependable: the phone is on that
+    /// network by definition at the moment it wants to stop.
+    public static let hostedGateway = "192.168.2.1"
+
     /// Advertised by the Mac, browsed for by the phone.
     ///
     /// Deliberately **not** `UpLinkIdentifiers.bonjourServiceType`. That one

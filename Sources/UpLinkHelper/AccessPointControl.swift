@@ -46,6 +46,18 @@ enum AccessPointControl {
         guard let device = HardwarePorts.wifiDevice(in: try hardwarePorts()) else {
             throw Failure.noWiFiInterface
         }
+
+        // THE RADIO HAS TO BE ON, and switching Wi-Fi off is exactly what a
+        // user does when they mean "I have no network" — which is the state
+        // that asks us to host. Internet Sharing to Wi-Fi needs that same
+        // radio, so raising with it powered down fails, and fails quietly.
+        //
+        // Idempotent: turning on a radio that is already on is a no-op. The
+        // result is deliberately not fatal — if the AP comes up anyway, the
+        // user gets what they asked for regardless of what this returned.
+        if run("/usr/sbin/networksetup", ["-setairportpower", device, "on"]) != 0 {
+            log.error("could not power on \(device, privacy: .public) — hosting may fail")
+        }
         guard let service = existingSourceService() else {
             throw Failure.noSourceService
         }

@@ -70,7 +70,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Task { @MainActor in
             await accessPoint.reportIfStale()
             refreshAccessPointState()
-            hostAccessPointIfNeeded()
+            // GATED, and it was not. This runs at every login now that the app
+            // registers with SMAppService, so an ungated raise means a laptop
+            // rebooting at a desk seizes its own Wi-Fi radio and only gets it
+            // back when the stranding guard fires ~50s later — with en0 and the
+            // access point fighting over the radio in between.
+            //
+            // The same rule as the failsafe: host only when there is nothing to
+            // lose. At a desk the menu bar is right there.
+            if !macHasAnotherNetwork() { hostAccessPointIfNeeded() }
         }
 
         // WITHOUT THIS THE APP DOES NOTHING AT ALL, and it was deleted by a
@@ -88,6 +96,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         // The doorbell the phone rings to start us. The phone cannot ask over
         // the access point, because asking is what raises it.
+        // Waking makes the interface list briefly untrustworthy, and the
+        // reported failure was a lid closing. See SelfHostPolicy.wakeGrace.
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.lastWake = Date()
+                self?.noNetworkStreak = 0
+            }
+        }
+
+        // A SESSION ENDING RE-ARMS THE GUARD that stops hosting when the phone
+        // does not come back.
+        //
+        // This lives here, at the top level, and NOT inside whatever starts the
+        // doorbell. It sat inside `startBeacon()` — so deleting the beacon
+        // would have taken it silently, and the Mac would host forever after a
+        // session ended: "Stop did not stop", verbatim. This repository has
+        // already lost `model.start()` and `announcePeerIfPossible()` to
+        // exactly that shape, both times to a deletion that looked local.
+        //
+        // Nothing is lost if the phone returns: the guard checks for a live
+        // session before acting, so reconnecting inside the window is a no-op.
+        model.observe { [weak self] in
+            Task { @MainActor in
+                guard let self else { return }
+                let connected = self.model.status.isConnected
+                if self.wasConnected, !connected { self.stopHostingIfNothingConnects() }
+                self.wasConnected = connected
+            }
+        }
+
         startBeaconUnlessItCrashedLastTime()
 
         // THE FAILSAFE, and it is what makes the car work.
@@ -108,51 +148,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // during the access point's own startup and tore it down; this one is
         // gated on a live session, on the raise cooldown, and on the Mac being
         // genuinely alone.
-        Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
-            Task { @MainActor in
-                guard let self else { return }
-                guard !TransportParameters.hostedNetworkAddressExists else { return }
-                guard !self.model.status.isConnected else { return }
-
-                // SUSTAINED ABSENCE, NEVER A SINGLE READING, and the difference
-                // is the whole bug.
-                //
-                // Hosting takes the Wi-Fi radio, so the moment it starts the
-                // Mac cannot see its own network any more — which means this
-                // check can never disagree with itself afterwards. One
-                // momentary reading is therefore enough to latch hosting on
-                // permanently, and closing the lid is exactly the kind of event
-                // that produces one: Wi-Fi drops for a second, the failsafe
-                // fires, the radio is seized, and en0 can never come back.
-                //
-                // Reported from a closed laptop sitting in a place with working
-                // internet, which then started sharing and stayed that way.
-                guard !self.macHasAnotherNetwork() else {
-                    if self.noNetworkStreak > 0 {
-                        self.logAccessPoint.error("network is back — not hosting")
-                    }
-                    self.noNetworkStreak = 0
-                    return
-                }
-                self.noNetworkStreak += 1
-                guard self.noNetworkStreak >= Self.noNetworkChecksBeforeHosting else {
-                    self.logAccessPoint.error(
-                        "no network seen (\(self.noNetworkStreak, privacy: .public)/\(Self.noNetworkChecksBeforeHosting, privacy: .public)) — waiting before hosting"
-                    )
-                    return
-                }
-                self.noNetworkStreak = 0
-
-                // A Stop means "give me my network back". With no network to
-                // give back it means nothing, so it is not allowed to strand
-                // the Mac — which is exactly what it did in the car: the access
-                // point was switched off at a desk hours earlier and that
-                // decision, made about a completely different situation, was
-                // still in force in the boot with no way to reach the machine.
-                self.accessPointStoppedByUser = false
-                self.logAccessPoint.error("no network of our own — hosting without being asked")
-                self.hostAccessPointIfNeeded()
-            }
+        Timer.scheduledTimer(
+            withTimeInterval: SelfHostPolicy.checkInterval, repeats: true
+        ) { [weak self] _ in
+            Task { @MainActor in self?.considerHosting() }
         }
 
         // TELLING THE EXTENSION WHERE THE PHONE IS, which is a different job
@@ -246,31 +245,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         beacon.start()
         self.beacon = beacon
 
-        // Quiet while a bridge is live. Nothing needs the doorbell once the
-        // door is open.
-        model.observe { [weak self] in
-            Task { @MainActor in
-                guard let self else { return }
-                let connected = self.model.status.isConnected
-                beacon.setSessionLive(connected)
-
-                // A SESSION ENDING RE-ARMS THE GUARD, so the Mac stops hosting
-                // on its own if the phone does not come back.
-                //
-                // Stop on the phone asks the Mac to lower over Bluetooth, and
-                // that request can simply not arrive — out of range, radio off,
-                // the app suspended before it went out. Without this the Mac
-                // went on hosting indefinitely with nothing connected, which is
-                // what the user saw: Stop pressed, and Internet Sharing still
-                // running.
-                //
-                // Nothing is lost if the phone does return: the guard checks
-                // for a live session before acting, and reconnecting inside the
-                // window simply cancels it.
-                if self.wasConnected, !connected { self.stopHostingIfNothingConnects() }
-                self.wasConnected = connected
-            }
-        }
     }
 
     // MARK: The access point
@@ -354,18 +328,58 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// handshake — measured at roughly twenty seconds end to end when it works.
     private static let strandingTimeout: TimeInterval = 50
     private var strandingGuard: Timer?
-    /// Consecutive checks that found no network of our own.
+    /// Consecutive checks that found no network of our own. The threshold and
+    /// the interval live in ``SelfHostPolicy``, where they are asserted.
     private var noNetworkStreak = 0
-    /// Three minutes at the sixty-second interval. Long enough that a Wi-Fi
-    /// blip, a lid closing, or a DHCP renewal cannot trigger a takeover the
-    /// Mac has no way to reverse; short enough to be a backstop in a car, where
-    /// the phone's doorbell is the fast path anyway.
-    private static let noNetworkChecksBeforeHosting = 3
+    /// When the machine last woke. Waking is when an interface is most likely
+    /// to read as absent on its way back, and the reported failure was a lid.
+    private var lastWake = Date.distantPast
 
     /// Last observed session state, so the transition to "ended" can be seen.
     private var wasConnected = false
     /// Whether the Mac had a network of its own when it started hosting.
     private var hadAnotherNetworkBeforeHosting = false
+
+    /// Asks ``SelfHostPolicy`` whether to start hosting, and does what it says.
+    ///
+    /// Gathers facts and applies a verdict; it decides nothing itself. The
+    /// decision moved to the kit because it lived here, where the test bundle
+    /// cannot reach it — and the bug it exists to prevent shipped without a
+    /// test for exactly that reason.
+    private func considerHosting() {
+        let decision = SelfHostPolicy.decide(
+            streak: noNetworkStreak,
+            hasOwnNetwork: macHasAnotherNetwork(),
+            hostedNetworkUp: TransportParameters.hostedNetworkAddressExists,
+            sessionLive: model.status.isConnected,
+            secondsSinceWake: Date().timeIntervalSince(lastWake),
+            secondsSinceLastRaise: lastRaise.map { Date().timeIntervalSince($0) }
+        )
+
+        switch decision {
+        case .reset:
+            if noNetworkStreak > 0 { logAccessPoint.error("not hosting — the streak is dropped") }
+            noNetworkStreak = 0
+
+        case let .wait(streak):
+            if streak != noNetworkStreak {
+                logAccessPoint.error(
+                    "no network seen (\(streak, privacy: .public)/\(SelfHostPolicy.checksBeforeHosting, privacy: .public)) — waiting before hosting"
+                )
+            }
+            noNetworkStreak = streak
+
+        case .host:
+            noNetworkStreak = 0
+            // A Stop means "give me my network back". With no network to give
+            // back it means nothing, so it is not allowed to strand the Mac —
+            // which is what it did in the car, where a switch flipped at a desk
+            // hours earlier was still in force with no way to reach the machine.
+            accessPointStoppedByUser = false
+            logAccessPoint.error("no network of our own — hosting without being asked")
+            hostAccessPointIfNeeded()
+        }
+    }
 
     private func hostAccessPointIfNeeded() {
         guard !accessPointStoppedByUser, !accessPointBusy else { return }
@@ -445,7 +459,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         refreshStatusItem()
 
         Task { @MainActor in
+            if !wasUp {
+                // THE DELIBERATE PATH MUST BE AS SAFE AS THE AUTOMATIC ONE, and
+                // it was not. A menu Start took the radio and armed nothing, so
+                // if no phone ever arrived the Mac sat with no internet until
+                // somebody noticed. The automatic raise has always armed this.
+                //
+                // `lastRaise` is SET but never checked here. Raising is not
+                // idempotent, so the failsafe must back off after a manual
+                // start — but refusing a person's click silently is its own
+                // bug, and `accessPointBusy` already covers a double click.
+                lastRaise = Date()
+                hadAnotherNetworkBeforeHosting = macHasAnotherNetwork()
+            }
             let failure = wasUp ? await accessPoint.lower() : await accessPoint.raise()
+            if !wasUp { stopHostingIfNothingConnects() }
             accessPointBusy = false
 
             if let failure {

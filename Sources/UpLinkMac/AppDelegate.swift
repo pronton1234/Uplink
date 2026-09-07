@@ -124,9 +124,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             case .raiseAccessPoint:
                 // Clears an earlier Stop: someone asking now outranks a switch
                 // flipped hours ago about a different situation.
-                accessPointStoppedByUser = false
+                accessPointStoppedAt = nil
                 logAccessPoint.error("the phone asked us to host")
-                hostAccessPointIfNeeded()
+                hostAccessPointIfNeeded(explicit: true)
 
             case .lowerAccessPoint:
                 // THE LIVE STATE, not the cached flag. `accessPointIsUp` is
@@ -138,20 +138,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     return
                 }
 
-                // REFUSED WHEN THERE IS NOWHERE TO GO BACK TO, which is the one
-                // condition the old Bluetooth version skipped.
+                // NO LONGER REFUSED WHEN THERE IS NOWHERE TO GO BACK TO.
                 //
-                // It called the toggle directly, bypassing this test, so a
-                // stray lower in a car took the access point down and left the
-                // Mac with no network and the phone no way back in. Here the
-                // answer is simply to keep hosting: an idle access point costs
-                // nothing when there is no network it is displacing.
-                guard macHasAnotherNetwork() || hadAnotherNetworkBeforeHosting else {
-                    logAccessPoint.error("asked to stop hosting, but there is no network to return to")
-                    return
-                }
+                // This used to keep hosting when the Mac had no other network,
+                // on the reasoning that an idle access point costs nothing and
+                // coming down in a car strands the Mac. That reasoning is right
+                // about the *automatic* guard and wrong here: a person pressing
+                // Turn Off has said what they want, and a Stop that silently
+                // does not stop is the complaint this whole path exists to fix.
+                //
+                // The strand it was guarding against is real but bounded — the
+                // Stop is honoured for ten minutes and then the failsafe hosts
+                // again on its own, so the Mac cannot be left unreachable
+                // indefinitely. See `SelfHostPolicy.stopHonouredFor`.
                 logAccessPoint.error("the phone asked us to stop hosting")
-                toggleAccessPoint()
+                lowerAccessPointOnRequest()
             }
         }
         control.start()
@@ -173,7 +174,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Task { @MainActor in
                 guard let self else { return }
                 let connected = self.model.status.isConnected
-                if self.wasConnected, !connected { self.stopHostingIfNothingConnects() }
+                if self.wasConnected, !connected { self.stopHostingIfNothingConnects(.afterSession) }
                 self.wasConnected = connected
             }
         }
@@ -276,7 +277,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// access point comes down and the Mac rejoins whatever it was on. The
     /// phone can always ask again — the doorbell is listening, and the failsafe
     /// re-hosts on its own when there is no network to lose.
-    private func stopHostingIfNothingConnects() {
+    /// Why the guard was armed, which decides how patient it is.
+    private enum StrandingReason {
+        /// The access point has just gone up and nobody has arrived yet. Be
+        /// patient: this is the window in which a phone is doing exactly what
+        /// it is supposed to be doing.
+        case afterRaise
+        /// A bridge was live and has ended. Be prompt: the thing this was
+        /// waiting for has already happened and then stopped, so there is no
+        /// arrival to leave room for.
+        case afterSession
+    }
+
+    private func stopHostingIfNothingConnects(_ reason: StrandingReason = .afterRaise) {
         strandingGuard?.cancel()
         let armedAt = Date()
 
@@ -295,7 +308,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // it room to finish — while still lowering eventually, because a client
         // that joins and never bridges must not hold the radio forever.
         strandingGuard = Task { @MainActor [weak self] in
-            var deadline = armedAt.addingTimeInterval(Self.strandingTimeout)
+            var deadline = armedAt.addingTimeInterval(
+                reason == .afterRaise ? Self.strandingTimeout : Self.strandingAfterSession
+            )
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(Self.strandingCheckInterval))
                 guard !Task.isCancelled, let self else { return }
@@ -308,7 +323,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     return
                 }
 
-                if let joined = Self.lastClientJoined(after: armedAt) {
+                // Only while waiting for a first arrival. After a session
+                // has ended the lease file still carries the phone that just
+                // left, and extending on it would hold the radio for another
+                // ninety seconds every time the user pressed Turn Off.
+                if reason == .afterRaise, let joined = Self.lastClientJoined(after: armedAt) {
                     let extended = joined.addingTimeInterval(Self.strandingGraceAfterClient)
                     if extended > deadline {
                         deadline = extended
@@ -349,6 +368,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private static let strandingTimeout: TimeInterval = 120
     /// How long a client that has joined gets to actually bridge.
     private static let strandingGraceAfterClient: TimeInterval = 90
+    /// How long to keep hosting after a bridge that was live has ended.
+    ///
+    /// Short: the phone has already been and gone. Long enough that a session
+    /// dropping and immediately re-forming is not punished with a rebuild of
+    /// the whole access point.
+    private static let strandingAfterSession: TimeInterval = 20
     private static let strandingCheckInterval: TimeInterval = 10
     private var strandingGuard: Task<Void, Never>?
     /// Consecutive checks that found no network of our own. The threshold and
@@ -398,7 +423,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // back it means nothing, so it is not allowed to strand the Mac —
             // which is what it did in the car, where a switch flipped at a desk
             // hours earlier was still in force with no way to reach the machine.
-            accessPointStoppedByUser = false
+            accessPointStoppedAt = nil
             logAccessPoint.error("no network of our own — hosting without being asked")
             hostAccessPointIfNeeded()
         }
@@ -409,12 +434,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Deliberately not the same thing as `toggleAccessPoint`: this one never
     /// takes the radio back from a user who asked for it, which is the
     /// difference between a product that heals itself and one that fights you.
-    private func hostAccessPointIfNeeded() {
+    /// - Parameter explicit: whether a person asked for this, as opposed to the
+    ///   failsafe deciding on its own. **A person outranks the guards.** They
+    ///   exist to stop automatic behaviour doing the wrong thing unattended;
+    ///   applied to a button press they turn it into a button that does
+    ///   nothing, which is the complaint they were meant to prevent.
+    private func hostAccessPointIfNeeded(explicit: Bool = false) {
         // EVERY REFUSAL SAYS SO. All four of these used to return in silence,
         // so a phone whose request was dropped here and a phone whose request
         // never arrived produced identical logs — and the answer to "the button
         // does nothing" was unobtainable from either side.
-        guard !accessPointStoppedByUser else {
+        guard explicit || !accessPointStoppedByUser else {
             logAccessPoint.error("not hosting: stopped by the user")
             return
         }
@@ -430,11 +460,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             logAccessPoint.error("not hosting: a session is already live")
             return
         }
-        if let lastRaise, Date().timeIntervalSince(lastRaise) < Self.raiseCooldown {
-            // Observed 00:14:33 and 00:14:37 — two raises four seconds apart,
-            // each restarting sharing, so the access point never had time to
-            // finish coming up before it was torn down again.
+        // DEFERRED, NOT DROPPED, when a person asked.
+        //
+        // Observed 00:14:33 and 00:14:37 — two raises four seconds apart, each
+        // restarting sharing, so the access point never had time to finish
+        // coming up before it was torn down again. That is a real hazard and
+        // the cooldown is the right answer to it for the *failsafe*.
+        //
+        // Applied to a button press it was the wrong answer: the natural
+        // response to nothing happening is to press again, and for the next
+        // forty-five seconds every press was discarded in silence. So an
+        // explicit request gets the shorter window that actually covers an
+        // access point coming up, and if even that has not passed the request
+        // is remembered and served the moment it does.
+        let cooldown = explicit ? Self.explicitRaiseCooldown : Self.raiseCooldown
+        if let lastRaise, Date().timeIntervalSince(lastRaise) < cooldown {
             logAccessPoint.error("access point was raised recently — not raising again yet")
+            if explicit { deferRaise(until: lastRaise.addingTimeInterval(cooldown)) }
             return
         }
         Task { @MainActor in
@@ -494,9 +536,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private let logAccessPoint = Logger(subsystem: UpLinkIdentifiers.logSubsystem, category: "ap")
-    /// Set only by an explicit Stop, so automatic hosting never overrides a
-    /// deliberate choice.
-    private var accessPointStoppedByUser = false
+    /// When an explicit Stop was last pressed, or nil if it never was.
+    ///
+    /// A timestamp rather than a flag, because "off" and "off forever" are
+    /// different requests — see ``SelfHostPolicy/stopHonouredFor``.
+    private var accessPointStoppedAt: Date?
+
+    /// Whether a Stop is still suppressing automatic hosting.
+    private var accessPointStoppedByUser: Bool {
+        SelfHostPolicy.stopStillHonoured(stoppedAt: accessPointStoppedAt)
+    }
     /// When the access point was last asked to come up.
     ///
     /// Raising is not idempotent: it re-applies the sharing configuration and
@@ -509,6 +558,56 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// seconds from the helper being asked to `bridge100` appearing, with the
     /// interface settling for a few seconds after that.
     private static let raiseCooldown: TimeInterval = 45
+    /// The cooldown a person's own request has to clear.
+    ///
+    /// Short enough not to discard a press, long enough to cover an access
+    /// point that is still coming up — measured at about ten seconds from the
+    /// helper being asked to `bridge100` appearing.
+    private static let explicitRaiseCooldown: TimeInterval = 15
+    private var deferredRaise: Task<Void, Never>?
+
+    /// Holds a request that arrived inside the cooldown, and serves it after.
+    ///
+    /// The point is that a press is never simply thrown away. One pending
+    /// request is enough: three impatient taps mean the same thing as one.
+    private func deferRaise(until moment: Date) {
+        guard deferredRaise == nil else { return }
+        logAccessPoint.error("holding the request until the access point has settled")
+        deferredRaise = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(max(0, moment.timeIntervalSinceNow) + 1))
+            guard !Task.isCancelled, let self else { return }
+            self.deferredRaise = nil
+            guard !TransportParameters.hostedNetworkAddressExists else { return }
+            self.logAccessPoint.error("serving the request that was held")
+            self.hostAccessPointIfNeeded(explicit: true)
+        }
+    }
+
+    /// Stops hosting because a person asked, with none of the automatic guards.
+    ///
+    /// Separate from `toggleAccessPoint` deliberately: that one reads a cached
+    /// flag and puts a modal alert on screen, and this runs on a Mac in the
+    /// boot of a car with nobody to dismiss it.
+    private func lowerAccessPointOnRequest() {
+        guard !accessPointBusy else {
+            logAccessPoint.error("not stopping yet: a raise is already running")
+            return
+        }
+        accessPointStoppedAt = Date()
+        deferredRaise?.cancel()
+        deferredRaise = nil
+        strandingGuard?.cancel()
+        accessPointBusy = true
+        refreshStatusItem()
+        Task { @MainActor in
+            let failure = await accessPoint.lower()
+            accessPointBusy = false
+            if let failure {
+                logAccessPoint.error("could not stop hosting: \(failure, privacy: .public)")
+            }
+            await settle(expecting: false)
+        }
+    }
     /// How long a raise may take before the guard is released regardless.
     ///
     /// Generous: a real raise is about ten seconds and the point is only to
@@ -526,7 +625,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let wasUp = accessPointIsUp
         // Remembered, so the thirty-second re-host does not undo a Stop the
         // user just asked for.
-        accessPointStoppedByUser = wasUp
+        accessPointStoppedAt = wasUp ? Date() : nil
         accessPointBusy = true
         refreshStatusItem()
 

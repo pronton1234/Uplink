@@ -68,14 +68,18 @@ final class ControlClient: NSObject, @unchecked Sendable {
 
         return await withCheckedContinuation { continuation in
             queue.async { [self] in
-                // LOGGED, because this used to be reported to the caller as
-                // "no Mac reachable", which is a different fact and not a true
-                // one. Two sends overlap whenever the app foregrounds while a
-                // tap is still racing.
-                guard waiter == nil else {
-                    log.error("control: a send is already in flight — refusing a second")
-                    PhoneDiagnosticLog.shared.write("control: refused a second overlapping send")
-                    return continuation.resume(returning: .noAnswer)
+                // THE NEWEST COMMAND WINS, and the old one is abandoned.
+                //
+                // A second send used to be refused outright, which is wrong for
+                // a channel carrying start and stop. Turn Off pressed while an
+                // automatic re-ask was still racing its eight-second budget was
+                // discarded on the spot — and the caller was told "no Mac
+                // reachable", which is a different fact and not a true one. A
+                // person pressing Stop has superseded whatever was in flight.
+                if waiter != nil {
+                    log.error("control: superseding a send that was still in flight")
+                    PhoneDiagnosticLog.shared.write("control: superseded an in-flight send")
+                    finish(.noAnswer)
                 }
                 waiter = continuation
                 generation &+= 1

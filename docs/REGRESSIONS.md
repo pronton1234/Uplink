@@ -1669,3 +1669,31 @@ supplies rather than a guarantee and a best guess beats silence.
 **Rule this encodes.** An identifier that selects behaviour must be stable
 against every operation that can touch its source. `.first` of an array is not
 an identity — it is a position, and saving reorders it.
+
+## Disconnect was a one-way door, and pairing dialled loopback, 2026-08-22
+
+Both are the same shape: cable-era code reached only through a cable-era
+condition, left behind when the bearer changed.
+
+**Reconnect never reached the extension.** The whole body of `reconnect()` sat
+inside `if case .ready = relayState`, which is only true with a cable attached.
+Wirelessly it cleared the app's own flag and told the extension nothing, so the
+extension went on refusing every peer announcement with "the user disconnected"
+— and nothing else lifted that belief, because the announcement only clears it
+when the UDID *changes* and it is the same phone. The only way back was
+relaunching the app, which builds a fresh `ProxyState`.
+
+**Pairing could not start, or dialled nowhere.** `beginPairing` guarded on the
+same `.ready` relay, so the documented setup step — show the code, type it on
+the phone — was unreachable wirelessly. And `startPairing` used
+`pair(relayPort:)`, the cable-era overload that dials `127.0.0.1`.
+
+With a cable attached it was worse than unreachable: `relayPort` is written by
+**both** the `usbrelay:` and `peer:` handlers, and whichever landed last wins.
+When it was `peer:`, pairing dialled `127.0.0.1:50505` — the wireless port on
+the loopback host, a combination that has never listened anywhere. Roughly one
+attempt in five, which reads exactly like "pairing sometimes just doesn't work".
+
+**Rule this encodes.** When a transport is replaced, every guard phrased in
+terms of the old one becomes a silent refusal rather than an error. Grep for the
+old transport's state, not just its API.

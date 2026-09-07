@@ -934,14 +934,32 @@ final class MenuBarModel {
     /// Bridge again after an explicit Disconnect.
     func reconnect() {
         userDisconnected = false
-        if case let .ready(udid, port, _) = relayState {
-            Task { @MainActor [weak self] in
-                // The order matters: the extension refuses a relay while it
-                // still believes the user has disconnected, and the relay is
-                // for the same cable so nothing else clears that belief.
-                _ = await self?.sendToExtension("reconnect")
-                _ = await self?.sendToExtension("usbrelay:\(port):\(udid)")
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+
+            // TOLD UNCONDITIONALLY, and it was not. This whole block used to
+            // sit inside `if case .ready = relayState`, which is only true with
+            // a cable attached — so wirelessly Reconnect cleared this side's
+            // flag and told the extension nothing, and the extension went on
+            // refusing every peer announcement with "the user disconnected".
+            //
+            // Nothing else lifted it: the announcement only clears that belief
+            // when the UDID *changes*, and it is the same phone. Disconnect was
+            // therefore a one-way door, and the only way back was relaunching
+            // the app, which builds a fresh ProxyState.
+            //
+            // The order matters: the extension refuses a peer or a relay while
+            // it still believes the user has disconnected.
+            _ = await self.sendToExtension("reconnect")
+
+            // Only meaningful with a cable, and harmless to omit without one.
+            if case let .ready(udid, port, _) = self.relayState {
+                _ = await self.sendToExtension("usbrelay:\(port):\(udid)")
             }
+
+            // Re-announce rather than waiting up to five seconds for the timer,
+            // so Reconnect is answered by a dial rather than by a pause.
+            await self.announcePeerIfPossible()
         }
         setIdleStatus()
         notifyObservers()
@@ -950,10 +968,17 @@ final class MenuBarModel {
     // MARK: Pairing
 
     func beginPairing() {
-        // Pairing runs over the cable, so there has to be one. Saying so beats
-        // showing a code that cannot possibly be used and letting the user
-        // discover that by typing it.
-        guard case let .ready(udid, port, _) = relayState else {
+        // EITHER PATH WILL DO. This used to require a ready USB relay, which
+        // is only ever true with a cable attached — so pairing could not be
+        // started wirelessly at all, even with the phone joined and the
+        // extension holding a peer announcement for it. The setup step "show
+        // the code and type it on the phone" was simply unreachable.
+        //
+        // Refusing when neither exists is still right: a six-digit code that
+        // cannot possibly be used is worse than being told why.
+        let relay: (udid: String, port: UInt16)?
+        if case let .ready(udid, port, _) = relayState { relay = (udid, port) } else { relay = nil }
+        guard relay != nil || lastAnnouncedPeer != nil else {
             status = .failed("Start the UpLink network and join it from your iPhone before pairing.")
             notifyObservers()
             return
@@ -984,7 +1009,12 @@ final class MenuBarModel {
             // and a message telling the user to check it.
             if wasDisconnected {
                 _ = await self?.sendToExtension("reconnect")
-                _ = await self?.sendToExtension("usbrelay:\(port):\(udid)")
+                if let relay {
+                    _ = await self?.sendToExtension("usbrelay:\(relay.port):\(relay.udid)")
+                }
+                // Wirelessly there is no relay to re-offer, so the peer has to
+                // be re-announced instead or the extension has nothing to dial.
+                await self?.announcePeerIfPossible()
             }
 
             let reply = await self?.sendToExtension("pair:\(code.digits)")

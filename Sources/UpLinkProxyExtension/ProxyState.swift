@@ -195,6 +195,7 @@ actor ProxyState {
     /// See the `pair:` handler for why this is a loop rather than one dial.
     private func startPairing(
         client: MacSessionClient,
+        host: String,
         code: PairingCode,
         port: UInt16,
         udid: String
@@ -204,7 +205,28 @@ actor ProxyState {
             let deadline = ContinuousClock.now + .seconds(Int(PairingSession.validity))
             while !Task.isCancelled, ContinuousClock.now < deadline {
                 do {
-                    let device = try await client.pair(relayPort: port, code: code, udid: udid)
+                    // DIALS THE HOST WE ARE ACTUALLY ON, not loopback.
+                    //
+                    // `pair(relayPort:)` is the cable-era overload: it dials
+                    // 127.0.0.1, where the menu-bar app pumps usbmuxd. Over the
+                    // access point the phone is at its own address, so pairing
+                    // dialled a port nothing was listening on and every attempt
+                    // was refused until the code expired.
+                    //
+                    // Worse with a cable attached, because `relayPort` is
+                    // written by BOTH the usbrelay and peer handlers and
+                    // whichever landed last wins — so pairing intermittently
+                    // dialled 127.0.0.1:50505, which is the wireless port on
+                    // the loopback host: a combination that has never listened
+                    // anywhere. That is the "pairing sometimes just doesn't
+                    // work" report.
+                    let device = try await client.pair(
+                        endpoint: NWEndpoint.hostPort(
+                            host: NWEndpoint.Host(host),
+                            port: NWEndpoint.Port(rawValue: port) ?? .any
+                        ),
+                        code: code, udid: udid
+                    )
                     log?.error("ipc: paired \(device.fingerprint, privacy: .public)")
                     guard let self else { return }
                     // A fresh pairing clears any "the phone refuses us" count,
@@ -711,7 +733,7 @@ actor ProxyState {
             guard let code = try? PairingCode(digits: digits) else {
                 return "error|pairing|\(PairingError.invalidCodeFormat.wireCode)"
             }
-            startPairing(client: client, code: code, port: port, udid: udid)
+            startPairing(client: client, host: relayHost, code: code, port: port, udid: udid)
             return "ok"
         }
 

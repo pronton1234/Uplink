@@ -161,7 +161,7 @@ public enum PhoneScreenResolver {
             case .delivered:
                 "Your Mac got the request. Joining its network."
             case .noSharedNetwork, .none:
-                "Your phone isn't on your Mac's Wi-Fi, so it can't ask directly. Joining in case your Mac is already hosting."
+                "This phone isn't on any Wi-Fi. Joining in case your Mac is already hosting."
             case .noAnswer:
                 "Your Mac hasn't answered yet. Joining its network in case it's already hosting."
             }
@@ -192,7 +192,17 @@ public enum PhoneScreenResolver {
         } else if unanswered >= unansweredBeforeAdvice, reach == .noAnswer {
             detail = "Your Mac isn't answering on this Wi-Fi. Check UpLink is running on it, and that Settings › UpLink › Local Network is on."
         } else if reach == .noSharedNetwork {
-            detail = "Your phone isn't on your Mac's Wi-Fi, so it can't ask directly. Your Mac starts its own network when it has no internet — about 30 seconds."
+            // BOTH HALVES, because the phone cannot tell which it is looking at
+            // and only one of them resolves itself.
+            //
+            // With no network of its own the Mac raises its access point
+            // unasked, which is the car and needs nothing from anybody. With a
+            // network of its own it deliberately never does — a laptop at a
+            // desk must not seize its own Wi-Fi radio — so there the wait is
+            // infinite and the only thing that ends it is putting the two on
+            // the same network. Saying only the first half left someone at a
+            // desk waiting for something that was never coming.
+            detail = "This phone isn't on any Wi-Fi, so it can't ask your Mac directly. If your Mac has no internet it starts its own network within about 30 seconds — otherwise switch Wi-Fi on, so the two are on the same network."
         } else {
             detail = "Your Mac has been asked to start its network, and this keeps asking until it does. You can lock your phone."
         }

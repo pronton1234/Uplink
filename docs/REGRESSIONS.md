@@ -2080,3 +2080,60 @@ constant, and a centred dial cannot move.
 pushed. Before changing what a thing draws, check what decides where it sits —
 and if it must be both centred and still, the way to get there is to stop the
 things around it changing size.
+
+## Three join loops at once, because the guard was checked across an await, 2026-09-07
+
+The phone's log at 12:14:39 to 12:14:53 has attempts **12, 14 and 15** of three
+separate twenty-attempt loops interleaved in the same seconds, every one failing
+with `NEHotspotConfigurationError` 8 or 11 until nothing could join at all.
+
+`startBridge()` guarded on `startStep.isBusy` — but `startStep` was only set
+*after* `await prepare()`. Between the guard and the assignment there is a
+suspension point, so every caller that arrived during it passed the guard. And
+there are several: the button, `connectIfReady()` on every foreground, and
+`restartTunnelIfItDiedOnItsOwn()`.
+
+Fixed with a flag set synchronously at entry, checked and assigned with no
+`await` between them. That is the only shape that works; a state variable
+assigned later is not a mutex however carefully it is read.
+
+Two more things were making the logs lie about it:
+
+- **An abandoned join reported success.** `joinWithRetry` returned early when
+  its `whileWorthTrying` predicate went false, which is indistinguishable from
+  returning after a join succeeded — so the caller wrote "joined the Mac's
+  network" and carried on to bring the tunnel up over a network it was not on.
+  There is one in the log at 12:15:09, four seconds after the user had switched
+  the whole thing off. It returns `Bool` now.
+- **One interface reading disabled all four routes.** `ControlClient.send`
+  returned `.noSharedNetwork` without dialling anything when
+  `LocalInterface.wifiIPv4()` came back nil. The reasoning was sound — there is
+  provably nothing to dial — but it made a single reading of a single interface
+  the one point of failure for every route at once. The reading now decides only
+  how long to wait and what to call the silence; the direct dials cost
+  milliseconds and are always made.
+
+**Rule this encodes.** A check and the assignment that makes it true must have
+no suspension point between them, or it is not a guard. And a diagnostic that
+cannot tell "gave up" from "succeeded" will eventually be read as proof of the
+wrong one.
+
+## A wait that was never going to end, 2026-09-07
+
+Tested at 12:14 with the Mac on office Wi-Fi and the phone on none. Both sides
+behaved exactly as designed: the Mac's failsafe refused to seize its own working
+radio, and the phone, with no shared network, could not ask it to. The Mac's log
+for the whole period contains 1,455 lines and **not one** from `ap` or
+`control` — it was never asked, and never decided to host.
+
+Nothing was faulty and nothing was ever going to happen. The screen said
+"Waiting for your Mac", which is what you say when something is coming.
+
+The wording now carries both halves, because the phone cannot tell which
+situation it is in and only one of them resolves itself: a Mac with no internet
+raises its access point within about thirty seconds, and a Mac with internet
+never does, so there the only thing that ends the wait is putting the two on the
+same network.
+
+**Rule this encodes.** "Waiting" is a promise. When the thing being waited for
+cannot arrive without the user doing something, saying so is the feature.

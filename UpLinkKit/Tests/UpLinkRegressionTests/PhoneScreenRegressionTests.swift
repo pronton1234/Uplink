@@ -126,3 +126,38 @@ struct PhoneScreenRegressionTests {
         }
     }
 }
+
+/// Tested 12:14: the Mac sat on office Wi-Fi and its failsafe correctly
+/// refused to seize its own radio, while the phone had no Wi-Fi address and so
+/// could not ask it to. Neither side was faulty and nothing was ever going to
+/// happen — but the screen said "Waiting for your Mac", which is what you say
+/// when something is coming.
+@Suite("Regression: a wait that will never end says so")
+struct NoSharedNetworkRegressionTests {
+
+    /// The half that was missing. A Mac with a network of its own never hosts
+    /// unasked, by design, so at a desk this wait is infinite and the only
+    /// thing that ends it is putting the two devices on one network.
+    @Test("no shared network names the thing the user can actually do")
+    func namesTheAction() {
+        let screen = PhoneScreenResolver.screen(condition: .listening, reach: .noSharedNetwork)
+        let detail = screen.detail ?? ""
+        #expect(detail.contains("Wi-Fi"))
+        #expect(detail.lowercased().contains("same network"))
+    }
+
+    /// And keeps the half that was already right, because in a car it is the
+    /// whole answer and nothing is wrong.
+    @Test("and still says the Mac starts on its own when it is alone")
+    func keepsTheCarCase() {
+        let screen = PhoneScreenResolver.screen(condition: .listening, reach: .noSharedNetwork)
+        #expect(screen.detail?.contains("30 seconds") == true)
+    }
+
+    /// Never a dead end: whatever it says, there is something to press.
+    @Test("and still offers a way to ask again")
+    func stillOffersRetry() {
+        let screen = PhoneScreenResolver.screen(condition: .listening, reach: .noSharedNetwork)
+        #expect(screen.controls.contains(.tryAgain))
+    }
+}

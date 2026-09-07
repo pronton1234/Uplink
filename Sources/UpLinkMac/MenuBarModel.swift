@@ -865,13 +865,36 @@ final class MenuBarModel {
         // for 72 seconds while the Mac announced nothing at all.
         guard TransportParameters.hostedNetworkAddressExists else { return }
 
-        guard let contents = try? String(contentsOfFile: DHCPLease.path, encoding: .utf8),
-              let lease = DHCPLease.mostRecent(in: contents) else { return }
+        guard let contents = try? String(contentsOfFile: DHCPLease.path, encoding: .utf8)
+        else { return }
 
-        // A record with no UDID matches any device on the extension's side, so
-        // an empty string is the honest thing to send when we have no pairing
-        // yet rather than inventing an identifier.
-        let udid = pairedDevices.first?.udid ?? ""
+        // A CHANGING UDID TEARS DOWN THE LIVE SESSION, so this must be stable
+        // or absent — never both by turns.
+        //
+        // The extension compares the announced UDID against what its redial
+        // loop is dialling, and on a mismatch it CANCELS the running session
+        // and dials again. It also clears the user's Disconnect on the way
+        // past. So an identifier that flickers is not a cosmetic problem: it
+        // disconnects a working bridge every five seconds.
+        //
+        // Two things made it flicker. `pairedDevices` is empty until it has
+        // been reloaded, so an early tick sent "" and a later one sent the real
+        // value. And `adoptUDID` re-saves the device on the first successful
+        // dial, while `PairedDeviceStore.save` removes-then-appends — so the
+        // act of connecting reordered the array and changed `.first`.
+        //
+        // Saying nothing is cheap: the extension keeps dialling what it already
+        // has. Saying the wrong thing costs the session.
+        guard let device = pairedDevices.min(by: { $0.fingerprint < $1.fingerprint }) else {
+            return
+        }
+
+        // Steered by the paired device's name, because the lease file lists
+        // every client this Mac has ever served — see DHCPLease.
+        guard let lease = DHCPLease.mostRecent(in: contents, preferringName: device.name)
+        else { return }
+
+        let udid = device.udid ?? ""
         let message = "peer:\(lease.address):\(UpLinkUSB.extensionPort):\(udid)"
         if message != lastAnnouncedPeer {
             lastAnnouncedPeer = message

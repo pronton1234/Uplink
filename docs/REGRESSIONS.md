@@ -1631,3 +1631,41 @@ Two changes:
 same way. Here one did and one did not, three lines apart, and the difference
 was invisible because both wrote the same frame — the missing half was the
 *local* bookkeeping, which no message on the wire reveals.
+
+## The Mac announced the wrong phone, and then hung up on itself, 2026-08-22
+
+Two defects in one message, both reachable in ordinary use.
+
+**The announced UDID could change, and a changed UDID ends the live session.**
+The extension compares the announced UDID against what its redial loop is
+dialling and, on a mismatch, cancels the running session and dials again — while
+also clearing the user's Disconnect on the way past. So an identifier that
+flickers disconnects a working bridge every five seconds.
+
+It flickered two ways. `pairedDevices` is empty until it has been reloaded, so
+an early tick announced `""` and a later one the real value. And `adoptUDID`
+re-saves the device on the first successful dial, while `PairedDeviceStore.save`
+removes-then-appends — so with two paired Macs the act of connecting reordered
+the array and changed `.first`.
+
+The device is now selected by lowest fingerprint, which no save can reorder, and
+nothing is announced at all while there is no pairing. Saying nothing is cheap:
+the extension keeps dialling what it already has. Saying the wrong thing costs
+the session.
+
+**The lease could belong to any device.** `/var/db/dhcpd_leases` lists every
+client `bootpd` has ever served on this Mac — it is not scoped to this access
+point. Taking the newest of all of them meant a second phone, a tablet or a
+laptop that joined more recently became the announced peer, and the Mac then
+dialled an address that never answered while the paired phone sat unreached on
+the same network. Selection is now steered by the paired device's name, falling
+back to the newest when nothing matches, because the name is a hint the client
+supplies rather than a guarantee and a best guess beats silence.
+
+| Test | Guards against |
+| --- | --- |
+| `DHCPLeaseSelectionTests` | Announcing a stranger's lease. Pins that a named match beats a newer stranger, that matching tolerates case and a fuller device name in either direction, that it still falls back to newest, and that among several matches the newest wins. |
+
+**Rule this encodes.** An identifier that selects behaviour must be stable
+against every operation that can touch its source. `.first` of an array is not
+an identity — it is a position, and saving reorders it.

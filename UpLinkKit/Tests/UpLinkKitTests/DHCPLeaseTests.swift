@@ -59,3 +59,55 @@ struct DHCPLeaseTests {
         #expect(DHCPLease.mostRecent(in: "") == nil)
     }
 }
+
+// SYMPTOM: the Mac dials an address that never answers, forever, while the
+// paired phone sits on the same network unreached.
+//
+// `/var/db/dhcpd_leases` is not scoped to this access point or to the paired
+// device — it is every client bootpd has ever served on this Mac. Picking the
+// newest of all of them means any other device that joined more recently (a
+// second phone, an iPad, a laptop brought onto the hotspot) becomes the
+// announced peer.
+
+@Suite("Choosing the paired phone's lease, not merely the newest")
+struct DHCPLeaseSelectionTests {
+
+    private let twoClients = """
+    {
+    \tname=SomeoneElsesLaptop
+    \tip_address=192.168.2.7
+    \tlease=0xffff
+    }
+    {
+    \tname=iPhone
+    \tip_address=192.168.2.2
+    \tlease=0x1000
+    }
+    """
+
+    @Test("A named match wins over a newer stranger")
+    func namedMatchWins() {
+        let lease = DHCPLease.mostRecent(in: twoClients, preferringName: "iPhone")
+        #expect(lease?.address == "192.168.2.2")
+    }
+
+    @Test("The match is case-insensitive and tolerates a fuller device name")
+    func matchIsForgiving() {
+        #expect(DHCPLease.mostRecent(in: twoClients, preferringName: "Pranit's iPhone")?.address == "192.168.2.2")
+        #expect(DHCPLease.mostRecent(in: twoClients, preferringName: "IPHONE")?.address == "192.168.2.2")
+    }
+
+    // Falling back matters: the name is a hint from the client, not a
+    // guarantee, and refusing to announce anything would be worse than
+    // announcing the best guess.
+    @Test("With no name match it falls back to the newest lease")
+    func fallsBackToNewest() {
+        #expect(DHCPLease.mostRecent(in: twoClients, preferringName: "Nothing")?.address == "192.168.2.7")
+    }
+
+    @Test("Among several matching the name, the newest of those wins")
+    func newestOfTheMatches() {
+        let repeated = twoClients + "\n{\n\tname=iPhone\n\tip_address=192.168.2.9\n\tlease=0x2000\n}"
+        #expect(DHCPLease.mostRecent(in: repeated, preferringName: "iPhone")?.address == "192.168.2.9")
+    }
+}

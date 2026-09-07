@@ -59,6 +59,32 @@ public struct DHCPLease: Sendable, Equatable {
         parse(contents).max { ($0.lease ?? 0) < ($1.lease ?? 0) }
     }
 
+    /// The paired phone's lease if one is recognisable, otherwise the newest.
+    ///
+    /// **This file is not scoped to our access point.** `/var/db/dhcpd_leases`
+    /// lists every client `bootpd` has ever served on this Mac, so taking the
+    /// newest of all of them means any other device that joined more recently —
+    /// a second phone, a tablet, a laptop brought onto the hotspot — becomes
+    /// the announced peer, and the Mac then dials an address that never answers
+    /// while the paired phone sits unreached on the same network.
+    ///
+    /// The name is a hint the client supplies, not a guarantee, so a failure to
+    /// match falls back to the newest rather than refusing to announce at all:
+    /// a best guess beats silence, and the dial is what actually confirms it.
+    public static func mostRecent(in contents: String, preferringName name: String) -> DHCPLease? {
+        let all = parse(contents)
+        let wanted = name.lowercased()
+
+        // Either direction of containment: the phone reports "iPhone" while the
+        // paired record may hold "Pranit's iPhone", and vice versa.
+        let matching = all.filter {
+            guard let leaseName = $0.name?.lowercased(), !leaseName.isEmpty else { return false }
+            return wanted.contains(leaseName) || leaseName.contains(wanted)
+        }
+        let pool = matching.isEmpty ? all : matching
+        return pool.max { ($0.lease ?? 0) < ($1.lease ?? 0) }
+    }
+
     private static func parseHex(_ value: String) -> UInt64? {
         let digits = value.hasPrefix("0x") ? String(value.dropFirst(2)) : value
         return UInt64(digits, radix: 16)

@@ -1722,3 +1722,30 @@ that says nothing is closed instead of parked forever.
 does not release it. Anything holding a socket, a connection or a file needs its
 teardown on the failure path, not only the success one — and "it timed out"
 is a failure path.
+
+## A replaced redial loop kept its session and wiped the new one's markers, 2026-08-22
+
+`startRedialing` cancelled the previous `sessionTask` and started a new one.
+Cancellation does not reach what that loop is actually doing: it is parked in a
+twelve-second connect or in `receive()`, neither of which observes it. So the
+old loop kept running and could still install a session for an endpoint the Mac
+had just stopped believing in.
+
+Two sessions then existed. The phone superseded one; the Mac reported *that* one
+as ended while the other was live — a bridge that drops moments after
+connecting, for no reason visible anywhere.
+
+`clearDialing` compared port and UDID only, ignoring host. Every announcement
+carries the same port and the same UDID, so a loop cancelled while sleeping
+exited normally and cleared the **live** loop's markers, and the next tick
+started yet another loop on top of the one already running.
+
+Three changes: the loop is stamped with a token and `clearDialing` compares only
+that; the old session is explicitly ended when the endpoint changes, since what
+is being dialled has changed and the old session is by definition for the wrong
+one; and `runSession` checks for cancellation after dialling and closes rather
+than installing.
+
+**Rule this encodes.** Cancelling a task does not stop work that never checks
+for it. Anything that can outlive its cancellation needs an explicit end and an
+identity, so a stale instance cannot be mistaken for the current one.

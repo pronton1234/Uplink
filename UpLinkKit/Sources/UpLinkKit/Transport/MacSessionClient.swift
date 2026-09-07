@@ -98,6 +98,20 @@ public actor MacSessionClient {
         let key = try sessionKey(for: device)
         let channel = try await dial(endpoint: endpoint, psk: key, identity: fingerprint)
 
+        // A REPLACED LOOP MUST NOT INSTALL A SESSION.
+        //
+        // Dialling takes up to twelve seconds and does not observe
+        // cancellation, so a redial loop that has been superseded — because the
+        // peer's address changed, say — reaches this point anyway and used to
+        // carry on and install its session. Two sessions then existed, the
+        // phone superseded one, and the Mac reported that one as ended while
+        // the other was live: a bridge that drops for no reason moments after
+        // connecting.
+        if Task.isCancelled {
+            await channel.close()
+            throw CancellationError()
+        }
+
         // Proves to the phone that we are the Mac we say we are. See
         // ``HelloProof``: TLS establishes that we hold one of the phone's PSKs,
         // not which one, and the phone acts on the fingerprint we announce.

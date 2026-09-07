@@ -41,6 +41,8 @@ actor ProxyState {
     /// is the phone's own address on the network the Mac hosts.
     private var relayHost: String = "127.0.0.1"
     private var dialingHost: String?
+    /// Identifies the loop that owns the dialing markers. See ``startRedialing``.
+    private var dialingToken: UUID?
     private var relayUDID: String?
 
     /// Redials the phone while the cable is attached.
@@ -292,7 +294,28 @@ actor ProxyState {
         if dialingHost == host, dialingPort == port, dialingUDID == udid {
             return
         }
+
+        // THE OLD LOOP IS ENDED, not merely cancelled.
+        //
+        // Cancellation cannot interrupt what the old loop is actually doing: it
+        // is parked in a twelve-second connect or in `receive()`, neither of
+        // which observes it. So the previous loop kept running, and could still
+        // install a session for an endpoint we have just stopped believing in —
+        // two live sessions, and the phone superseding one of them, which the
+        // Mac then reports as a session that ended.
+        //
+        // What is being dialled has changed, so the old session is by
+        // definition for the wrong endpoint.
         sessionTask?.cancel()
+        if dialingHost != nil { Task { await client.endSession() } }
+
+        // Token-stamped, because `clearDialing` compared port and UDID only.
+        // A loop cancelled while sleeping exits normally and clears the
+        // markers — and with the same port and UDID on every announcement,
+        // those were the LIVE loop's markers, so the next tick started yet
+        // another loop on top of the one already running.
+        let token = UUID()
+        dialingToken = token
         dialingHost = host
         dialingPort = port
         dialingUDID = udid
@@ -377,7 +400,7 @@ actor ProxyState {
                 guard !Task.isCancelled else { return }
                 try? await Task.sleep(for: .seconds(policy.recordFailure()))
             }
-            await self?.clearDialing(port: port, udid: udid)
+            await self?.clearDialing(token: token)
         }
     }
 
@@ -404,8 +427,9 @@ actor ProxyState {
     }
 
     /// Marks the redial loop as no longer running, so it can be restarted.
-    private func clearDialing(port: UInt16, udid: String) {
-        guard dialingPort == port, dialingUDID == udid else { return }
+    private func clearDialing(token: UUID) {
+        guard dialingToken == token else { return }
+        dialingToken = nil
         dialingHost = nil
         dialingPort = nil
         dialingUDID = nil

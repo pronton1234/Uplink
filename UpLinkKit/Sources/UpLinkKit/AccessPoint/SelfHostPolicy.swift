@@ -40,6 +40,23 @@ public enum SelfHostPolicy {
     /// Two raises four seconds apart have already torn one down mid-startup.
     public static let raiseCooldown: TimeInterval = 45
 
+    /// How long an explicit Stop suppresses automatic hosting.
+    ///
+    /// **Bounded, because "off" and "off forever" are different requests.** The
+    /// flag used to last for the life of the process, which is right at a desk
+    /// and a trap in a car: the phone can only reach a Mac that is already
+    /// hosting, so a Mac that has been told to stop and will never host again
+    /// on its own cannot be restarted by the phone at all. Ten minutes is long
+    /// enough to mean "I am done for now" and short enough that the Mac is
+    /// useful again by the time anyone wants it.
+    public static let stopHonouredFor: TimeInterval = 600
+
+    /// Whether a Stop at `stoppedAt` still suppresses automatic hosting.
+    public static func stopStillHonoured(stoppedAt: Date?, now: Date = Date()) -> Bool {
+        guard let stoppedAt else { return false }
+        return now.timeIntervalSince(stoppedAt) < stopHonouredFor
+    }
+
     public enum Decision: Equatable, Sendable {
         /// Start hosting now.
         case host

@@ -116,3 +116,38 @@ struct SelfHostPolicyRegressionTests {
         #expect(decide(streak: 2, hasOwnNetwork: false, sessionLive: true) == .reset)
     }
 }
+
+/// An explicit Stop used to last for the life of the process. At a desk that is
+/// right. In a car it is a trap: the phone can only reach a Mac that is already
+/// hosting, so a Mac told to stop, which will never host on its own again,
+/// cannot be restarted from the phone at all.
+@Suite("Regression: a Stop is honoured, not permanent")
+struct StopExpiryRegressionTests {
+
+    @Test("a Stop suppresses hosting straight afterwards")
+    func honouredImmediately() {
+        let now = Date()
+        #expect(SelfHostPolicy.stopStillHonoured(stoppedAt: now, now: now))
+        #expect(SelfHostPolicy.stopStillHonoured(stoppedAt: now, now: now.addingTimeInterval(60)))
+    }
+
+    @Test("and stops suppressing it, so the Mac becomes useful again")
+    func expires() {
+        let now = Date()
+        let after = now.addingTimeInterval(SelfHostPolicy.stopHonouredFor + 1)
+        #expect(!SelfHostPolicy.stopStillHonoured(stoppedAt: now, now: after))
+    }
+
+    @Test("never stopped is never suppressed")
+    func neverStopped() {
+        #expect(!SelfHostPolicy.stopStillHonoured(stoppedAt: nil))
+    }
+
+    /// The window has to outlast an arrival: long enough to mean "I am done for
+    /// now", not so long that the Mac is dead weight for the rest of the day.
+    @Test("the window is minutes, not seconds and not hours")
+    func windowIsSane() {
+        #expect(SelfHostPolicy.stopHonouredFor >= 300)
+        #expect(SelfHostPolicy.stopHonouredFor <= 1800)
+    }
+}

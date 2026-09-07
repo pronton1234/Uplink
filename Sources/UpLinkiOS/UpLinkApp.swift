@@ -271,23 +271,38 @@ struct StatusDial: View {
 
     var body: some View {
         ZStack {
+            // ONE WHOLE CIRCLE, ALWAYS. Never trimmed, never rotated.
+            //
+            // The ring used to be an arc trimmed to 12% when idle and to 100%
+            // when connected, animated on `state`. So every transition swept
+            // the arc the long way round — growing on connect, unwinding on
+            // disconnect — and because `state` also changes for reasons that
+            // have nothing to do with the ring (the reported egress arriving,
+            // for one) the sweep fired at moments with no visible cause. It
+            // read as the circle "going up" and "going down" on its own.
+            //
+            // Nothing geometric depends on the state any more. What the state
+            // changes is colour, symbol and words, and those cross-fade in
+            // place.
             Circle()
-                .stroke(ringColor.opacity(0.25), lineWidth: 14)
+                .stroke(ringColor.opacity(0.22), lineWidth: 14)
             Circle()
-                .trim(from: 0, to: state.isConnected ? 1 : 0.12)
-                .stroke(ringColor, style: StrokeStyle(lineWidth: 14, lineCap: .round))
-                .rotationEffect(.degrees(-90))
-                .animation(.easeInOut(duration: 0.6), value: state)
+                .stroke(ringColor, lineWidth: 14)
+                .opacity(state.isConnected ? 1 : 0.5)
 
             VStack(spacing: 6) {
                 Image(systemName: symbol)
                     .font(.system(size: 44, weight: .light))
+                    // Swaps the glyph in place instead of snapping it.
+                    .contentTransition(.symbolEffect(.replace))
                 Text(headline)
                     .font(.title3.weight(.semibold))
+                    .contentTransition(.opacity)
             }
             .foregroundStyle(.white)
         }
         .frame(width: 200, height: 200)
+        .animation(.easeInOut(duration: 0.35), value: state)
     }
 
     private var symbol: String {

@@ -1936,3 +1936,69 @@ one is a connect the phone would have made anyway had it known the address.
 **Rule this encodes.** A fallback that has never once been exercised is not a
 fallback. If the only path to storing a value excludes the only value worth
 storing, the feature does not exist.
+
+## The guards outranked the person pressing the button, 2026-09-07
+
+Reported as: Turn On has to start Internet Sharing whether or not the Mac has
+Wi-Fi, and Turn Off has to stop it whether or not the Mac has Wi-Fi.
+
+Three separate guards were vetoing explicit requests. Each of them is right
+about the *automatic* behaviour it was written for, and each of them was being
+applied to a person who had just pressed a button.
+
+- **`accessPointStoppedByUser` never expired.** Correct at a desk. A trap in a
+  car: the phone can only reach a Mac that is already hosting, so a Mac told to
+  stop, which will never host on its own again, cannot be restarted from the
+  phone at all. It is now a timestamp honoured for ten minutes
+  (`SelfHostPolicy.stopHonouredFor`), which is long enough to mean "I am done
+  for now" and short enough that the Mac is useful again by the time anyone
+  wants it.
+- **The 45-second raise cooldown discarded presses.** It exists because raising
+  is not idempotent — two raises four seconds apart tore down an access point
+  mid-startup, observed 00:14:33 and 00:14:37 — but the natural response to
+  nothing happening is to press again, and for the next forty-five seconds
+  every press was dropped in silence. An explicit request now clears a
+  fifteen-second window that actually covers an access point coming up, and if
+  even that has not passed the request is **held and served** rather than
+  thrown away.
+- **`lowerAccessPoint` refused when there was no network to return to.** The
+  reasoning — an idle access point costs nothing, and coming down in a car
+  strands the Mac — is right for the automatic guard and wrong for a button. A
+  Stop that does not stop is the whole complaint. It lowers unconditionally
+  now; the strand it was guarding against is bounded by the ten-minute expiry
+  above.
+
+Two more things stopped a Stop landing:
+
+- `toggleAccessPoint()` was being used for the phone's Stop, and it reads a
+  five-second-stale cache and puts a **modal alert** on screen — on a Mac in the
+  boot of a car with nobody to dismiss it. The phone's Stop has its own path.
+- `ControlClient.send` refused a second command while one was in flight, so Turn
+  Off pressed during an automatic re-ask was discarded and reported as "no Mac
+  reachable". The newest command now supersedes the one in flight, which is the
+  only sane rule for a channel carrying start and stop.
+
+Finally, the stranding guard was as patient after a session **ended** as it is
+after a raise nobody has joined yet — and it extends on any DHCP lease newer
+than the arming, which after a Turn Off is the phone that has just left. So Turn
+Off could leave the access point up for another ninety seconds. It now takes a
+reason: patient after a raise, twenty seconds after a session.
+
+**Rule this encodes.** A guard written to stop an automatic decision going wrong
+must not be reused to second-guess a person. Applied to a button press it turns
+into a button that does nothing, which is the failure it was meant to prevent.
+
+## The status dial animated its own geometry, 2026-09-07
+
+The ring was an arc trimmed to 12% when idle and 100% when connected, animated
+on `state`. Every transition therefore swept the arc the long way round —
+growing on connect, unwinding on disconnect — and because `state` also changes
+for reasons that have nothing to do with the ring (the reported egress arriving,
+for one) the sweep fired at moments with no visible cause. It read as the circle
+going up and down on its own.
+
+Nothing geometric depends on the state now. The ring is one whole circle; what
+the state changes is colour, symbol and words, and those cross-fade in place.
+
+**Rule this encodes.** Animate what changed, not the shape that did not. A
+transition the user cannot attribute to their own action reads as a glitch.

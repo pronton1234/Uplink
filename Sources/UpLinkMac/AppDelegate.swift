@@ -129,7 +129,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 hostAccessPointIfNeeded()
 
             case .lowerAccessPoint:
-                guard accessPointIsUp else { return }
+                // THE LIVE STATE, not the cached flag. `accessPointIsUp` is
+                // refreshed on a five-second poll, so a Stop pressed during the
+                // window between a raise and the next refresh was dropped in
+                // silence — the exact complaint that Stop does not always stop.
+                guard TransportParameters.hostedNetworkAddressExists else {
+                    logAccessPoint.error("asked to stop hosting, but nothing is hosted")
+                    return
+                }
 
                 // REFUSED WHEN THERE IS NOWHERE TO GO BACK TO, which is the one
                 // condition the old Bluetooth version skipped.
@@ -270,31 +277,80 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// phone can always ask again — the doorbell is listening, and the failsafe
     /// re-hosts on its own when there is no network to lose.
     private func stopHostingIfNothingConnects() {
-        strandingGuard?.invalidate()
-        strandingGuard = Timer.scheduledTimer(
-            withTimeInterval: Self.strandingTimeout, repeats: false
-        ) { [weak self] _ in
-            Task { @MainActor in
-                guard let self else { return }
+        strandingGuard?.cancel()
+        let armedAt = Date()
+
+        // CHECKED REPEATEDLY, AND EXTENDED WHILE SOMETHING IS ARRIVING.
+        //
+        // A single shot fifty seconds after the raise took the access point
+        // down underneath a phone that was still trying to join it — observed
+        // 01:10:59. The access point itself takes about ten seconds to appear,
+        // and the phone then retries the join for up to forty; the old window
+        // could expire before the phone had finished doing exactly what it was
+        // supposed to be doing, and the user saw a network that vanished as
+        // they reached for it.
+        //
+        // A DHCP lease written after the raise is proof that a client
+        // associated. That is the moment to stop counting down and start giving
+        // it room to finish — while still lowering eventually, because a client
+        // that joins and never bridges must not hold the radio forever.
+        strandingGuard = Task { @MainActor [weak self] in
+            var deadline = armedAt.addingTimeInterval(Self.strandingTimeout)
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(Self.strandingCheckInterval))
+                guard !Task.isCancelled, let self else { return }
                 guard !self.model.status.isConnected else { return }
                 guard TransportParameters.hostedNetworkAddressExists else { return }
                 // Only when there is something to go back to. With no other
                 // network — the car — coming down strands the Mac just as
                 // surely, and leaves the phone no way in either.
-                guard self.macHasAnotherNetwork() || self.hadAnotherNetworkBeforeHosting else { return }
+                guard self.macHasAnotherNetwork() || self.hadAnotherNetworkBeforeHosting else {
+                    return
+                }
 
+                if let joined = Self.lastClientJoined(after: armedAt) {
+                    let extended = joined.addingTimeInterval(Self.strandingGraceAfterClient)
+                    if extended > deadline {
+                        deadline = extended
+                        self.logAccessPoint.error("a client joined — giving it longer to bridge")
+                    }
+                }
+
+                guard Date() >= deadline else { continue }
                 self.logAccessPoint.error(
-                    "no bridge after \(Int(Self.strandingTimeout), privacy: .public)s — giving the Mac its network back"
+                    "no bridge after \(Int(Date().timeIntervalSince(armedAt)), privacy: .public)s — giving the Mac its network back"
                 )
-                Task { _ = await self.accessPoint.lower(); await self.settle(expecting: false) }
+                _ = await self.accessPoint.lower()
+                await self.settle(expecting: false)
+                return
             }
         }
     }
 
-    /// Long enough for the phone to join, be announced, and complete a
-    /// handshake — measured at roughly twenty seconds end to end when it works.
-    private static let strandingTimeout: TimeInterval = 50
-    private var strandingGuard: Timer?
+    /// When a client last took a DHCP lease, if that was after `moment`.
+    ///
+    /// The lease file is rewritten as clients join, so its modification time is
+    /// the cheapest honest answer to "has anything associated since the raise?"
+    /// — and it needs no privileged access.
+    private static func lastClientJoined(after moment: Date) -> Date? {
+        guard let attributes = try? FileManager.default
+            .attributesOfItem(atPath: DHCPLease.path),
+              let modified = attributes[.modificationDate] as? Date,
+              modified > moment
+        else { return nil }
+        return modified
+    }
+
+    /// How long to wait with nothing associating at all.
+    ///
+    /// Covers the access point appearing (about ten seconds) plus the phone's
+    /// own join retries (up to forty), with room to spare. The old fifty
+    /// expired inside that.
+    private static let strandingTimeout: TimeInterval = 120
+    /// How long a client that has joined gets to actually bridge.
+    private static let strandingGraceAfterClient: TimeInterval = 90
+    private static let strandingCheckInterval: TimeInterval = 10
+    private var strandingGuard: Task<Void, Never>?
     /// Consecutive checks that found no network of our own. The threshold and
     /// the interval live in ``SelfHostPolicy``, where they are asserted.
     private var noNetworkStreak = 0
@@ -354,12 +410,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// takes the radio back from a user who asked for it, which is the
     /// difference between a product that heals itself and one that fights you.
     private func hostAccessPointIfNeeded() {
-        guard !accessPointStoppedByUser, !accessPointBusy else { return }
+        // EVERY REFUSAL SAYS SO. All four of these used to return in silence,
+        // so a phone whose request was dropped here and a phone whose request
+        // never arrived produced identical logs — and the answer to "the button
+        // does nothing" was unobtainable from either side.
+        guard !accessPointStoppedByUser else {
+            logAccessPoint.error("not hosting: stopped by the user")
+            return
+        }
+        guard !accessPointBusy else {
+            logAccessPoint.error("not hosting: a raise is already running")
+            return
+        }
         // NEVER while a session is live. Raising re-applies the Internet
         // Sharing configuration, which restarts the access point and drops
         // every client on it — so a re-host during a working bridge does not
         // repair anything, it destroys the thing it was meant to protect.
-        guard !model.status.isConnected else { return }
+        guard !model.status.isConnected else {
+            logAccessPoint.error("not hosting: a session is already live")
+            return
+        }
         if let lastRaise, Date().timeIntervalSince(lastRaise) < Self.raiseCooldown {
             // Observed 00:14:33 and 00:14:37 — two raises four seconds apart,
             // each restarting sharing, so the access point never had time to
@@ -368,7 +438,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         Task { @MainActor in
-            guard await !accessPoint.isUp() else {
+            // ONE DEFINITION OF "UP", and this is the one the rest of the
+            // product uses. The helper's answer tested `bridge100` for
+            // `IFF_RUNNING`, which this repository already records as
+            // unreliable on that interface — so the two could disagree, and a
+            // disagreement here means either a raise that restarts sharing
+            // under a phone that is joining, or a raise skipped against a
+            // bridge that is not actually carrying anything.
+            guard !TransportParameters.hostedNetworkAddressExists else {
+                logAccessPoint.error("not hosting: the access point is already up")
                 if !accessPointIsUp { accessPointIsUp = true; refreshStatusItem() }
                 return
             }
@@ -386,7 +464,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             lastRaise = Date()
             hadAnotherNetworkBeforeHosting = macHasAnotherNetwork()
             refreshStatusItem()
+
+            // RELEASED ON A TIMER AS WELL AS ON COMPLETION.
+            //
+            // `accessPointBusy` is only cleared after `raise()` returns, and
+            // `raise()` waits on the root helper — which takes an XPC round
+            // trip, a `SCPreferencesLock(_, true)` that waits forever by
+            // design, and two `Process` launches. A helper that is alive but
+            // wedged never returns and never errors, and the flag would then be
+            // set for the life of the app: every later request from the phone
+            // dropped, silently, with the Mac apparently running fine.
+            let release = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(Self.raiseTimeout))
+                guard !Task.isCancelled, let self, self.accessPointBusy else { return }
+                self.logAccessPoint.error("the raise has not returned — releasing the guard so the next request is not dropped")
+                self.accessPointBusy = false
+            }
             let failure = await accessPoint.raise()
+            release.cancel()
             stopHostingIfNothingConnects()
             accessPointBusy = false
             if let failure {
@@ -414,6 +509,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// seconds from the helper being asked to `bridge100` appearing, with the
     /// interface settling for a few seconds after that.
     private static let raiseCooldown: TimeInterval = 45
+    /// How long a raise may take before the guard is released regardless.
+    ///
+    /// Generous: a real raise is about ten seconds and the point is only to
+    /// stop one wedged call disabling every future request.
+    private static let raiseTimeout: TimeInterval = 30
 
     /// Raises or lowers the Mac's network.
     ///

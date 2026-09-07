@@ -55,9 +55,19 @@ final class ControlListener: NSObject, @unchecked Sendable {
                 )
                 listener.newConnectionHandler = { [weak self] in self?.accept($0) }
                 listener.stateUpdateHandler = { [weak self] state in
-                    guard case let .failed(error) = state else { return }
-                    self?.log.error("control listener failed: \(error.localizedDescription, privacy: .public)")
-                    self?.restart()
+                    switch state {
+                    case let .failed(error):
+                        self?.log.error("control listener failed: \(error.localizedDescription, privacy: .public)")
+                        self?.restart()
+                    case let .waiting(error):
+                        // Said out loud. A listener stuck waiting — the port
+                        // taken, most often — accepts nothing while looking
+                        // exactly like one that is up, and the phone's side
+                        // reads that as "no Mac here".
+                        self?.log.error("control listener waiting: \(error.localizedDescription, privacy: .public)")
+                    default:
+                        break
+                    }
                 }
                 listener.start(queue: queue)
                 self.listener = listener

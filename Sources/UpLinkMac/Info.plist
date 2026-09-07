@@ -49,6 +49,7 @@
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_uplink._tcp</string>
+		<string>_uplinkctl._tcp</string>
 	</array>
 	<!-- The phone rings this to bring the access point up while it is down,
 	     which Wi-Fi cannot do: the phone's only path to the Mac is the network

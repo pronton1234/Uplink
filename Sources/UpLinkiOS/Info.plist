@@ -38,6 +38,7 @@
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_uplink._tcp</string>
+		<string>_uplinkctl._tcp</string>
 	</array>
 	<!-- Used to ask the Mac to start its network while that network is down,
 	     which is the one thing Wi-Fi cannot do here. One command byte, never

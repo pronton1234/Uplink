@@ -111,6 +111,11 @@ final class BridgeController {
     /// a cable, which is exactly what this bearer removes — so anything worth
     /// knowing after the fact has to go here instead.
     private let diagnostics = PhoneDiagnosticLog.shared
+    /// Asks the Mac to host when it is not already. See ``ControlClient``.
+    ///
+    /// Named for what it talks to, not what it is: `control` already means the
+    /// one button on the screen.
+    private let macControl = ControlClient()
     /// Rate-limits the automatic tunnel restart.
     private var lastAutoRestart = Date.distantPast
 
@@ -340,6 +345,22 @@ final class BridgeController {
             // This is the step that makes the whole thing one tap. Without it
             // the user joins the network by hand in Settings first, which is
             // the friction the product exists to remove.
+            // ASK THE MAC FIRST, if it can be reached.
+            //
+            // In a car this finds nothing and costs a few seconds: the Mac has
+            // no network of its own there, so it is already hosting unasked. At
+            // a desk it is the only thing that can start it, because the Mac
+            // deliberately will not seize its own Wi-Fi radio on a timer — so
+            // without this, pressing Connect did nothing at all and the phone
+            // spent twelve attempts joining a network that was never coming.
+            //
+            // Never a gate: not reaching the Mac is the normal case in the very
+            // situation this product exists for.
+            let asked = await macControl.send(.raiseAccessPoint)
+            diagnostics.write(asked
+                ? "control: asked the Mac to start hosting"
+                : "control: no Mac reachable to ask — it may already be hosting")
+
             if let password = networkPassword {
                 do {
                     // Retried, because raising takes several seconds: measured

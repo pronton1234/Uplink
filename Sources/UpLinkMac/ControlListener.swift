@@ -1,0 +1,86 @@
+import Foundation
+import Network
+import UpLinkKit
+import OSLog
+
+/// Lets the phone ask this Mac to start hosting, over the network they share.
+///
+/// **The gap this fills.** The Mac raises its access point by itself when it has
+/// no network to lose, which covers a car completely. It deliberately does not
+/// when it has one, because a laptop at a desk must never seize its own Wi-Fi
+/// radio. So at a desk, pressing Connect on the phone had nothing to travel
+/// down and nothing happened — the phone waited for a network that was never
+/// going to appear.
+///
+/// **Why the ordinary network is the right carrier.** This is only ever needed
+/// when the Mac *has* a network, and in that situation the phone is almost
+/// always on it too. So the request travels the way everything else does, at
+/// whatever range that network covers, with no second radio to fail and nothing
+/// to pair. In a car it cannot be reached and does not need to be: the Mac is
+/// hosting by then.
+///
+/// Everything `Network` touches stays on this object's own queue; only the
+/// decoded command crosses to the main actor.
+final class ControlListener: NSObject, @unchecked Sendable {
+
+    private let log = Logger(subsystem: UpLinkIdentifiers.logSubsystem, category: "control")
+    private let queue = DispatchQueue(label: "com.uplink.app.control")
+
+    private var listener: NWListener?
+    private let onCommand: @Sendable @MainActor (ControlCommand) -> Void
+
+    init(onCommand: @escaping @Sendable @MainActor (ControlCommand) -> Void) {
+        self.onCommand = onCommand
+    }
+
+    func start() {
+        queue.async { [self] in
+            guard listener == nil else { return }
+            do {
+                // An ephemeral port, published by name. Nothing needs to agree
+                // on a number when the service carries it.
+                let listener = try NWListener(using: .tcp)
+                listener.service = NWListener.Service(
+                    name: Host.current().localizedName ?? "UpLink Mac",
+                    type: ControlChannel.serviceType
+                )
+                listener.newConnectionHandler = { [weak self] in self?.accept($0) }
+                listener.stateUpdateHandler = { [weak self] state in
+                    guard case let .failed(error) = state else { return }
+                    self?.log.error("control listener failed: \(error.localizedDescription, privacy: .public)")
+                    self?.restart()
+                }
+                listener.start(queue: queue)
+                self.listener = listener
+                log.error("control listener up, advertising \(ControlChannel.serviceType, privacy: .public)")
+            } catch {
+                log.error("control listener could not start: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+    }
+
+    /// Rebuilt rather than left dead. The Mac's network changes under this —
+    /// most of all when the access point goes up and down — and a listener that
+    /// died with it would leave the phone unable to ask again.
+    private func restart() {
+        queue.async { [self] in
+            listener?.cancel()
+            listener = nil
+            queue.asyncAfter(deadline: .now() + 2) { [self] in start() }
+        }
+    }
+
+    private func accept(_ connection: NWConnection) {
+        connection.start(queue: queue)
+        // One byte, once. Anything longer is refused rather than read in a
+        // loop: a control channel that will keep reading is a data path with
+        // extra steps.
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 1) { [weak self] data, _, _, _ in
+            defer { connection.cancel() }
+            guard let self, let data, let command = ControlCommand.decode(data) else { return }
+            self.log.error("control: \(String(describing: command), privacy: .public)")
+            let handler = self.onCommand
+            Task { @MainActor in handler(command) }
+        }
+    }
+}

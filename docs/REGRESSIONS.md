@@ -1775,3 +1775,37 @@ stopped" and "it was stopped".
 **Rule this encodes.** Setting one field of a tuning group leaves the rest at
 defaults chosen for a different purpose. A keepalive idle time means nothing
 without the probe interval and count.
+
+## One tap did nothing at a desk, 2026-09-06
+
+Reported as: the tap on the phone did not start anything on the Mac, and no data
+moved. Both states together explained it in one line each.
+
+```
+Mac:   en0 active, 10.186.102.136        ← it HAS a network, so hosting is suppressed
+Phone: join attempt 1..12 failed          ← waiting for a network never coming
+```
+
+Neither side was broken. Removing the Bluetooth doorbell left the Mac with two
+triggers, both gated on it having no network to lose — which covers a car
+completely and covers a desk not at all. Pressing Connect had nothing to travel
+down.
+
+The missing path is now an ordinary one. The Mac advertises `_uplinkctl._tcp`
+and accepts a single byte; the phone browses for it before joining and asks. In
+the situation where this is needed — the Mac has a network — the phone is
+almost always on that same network, so the request travels at whatever range
+that network covers with no second radio to fail. In a car it finds nothing and
+costs four seconds, correctly: the Mac is already hosting by then.
+
+It is **best effort and never a gate**, because not finding a Mac is the normal
+case in the deployment this product exists for.
+
+A person asking is also not gated the way the timers are. Seizing the radio
+unasked is what had to be prevented; doing it because someone pressed a button
+is the whole point of the button.
+
+**Rule this encodes.** Removing a mechanism removes every situation it covered,
+not only the one that motivated the removal. The doorbell was deleted for being
+unreliable in a car — where it was never needed — and that quietly took the desk
+with it.

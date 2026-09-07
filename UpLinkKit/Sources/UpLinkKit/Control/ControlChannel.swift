@@ -1,0 +1,47 @@
+import Foundation
+
+/// The one thing the phone needs to say to a Mac that is not hosting yet.
+///
+/// **Why this exists at all.** The Mac raises its access point on its own when
+/// it has no network to lose, which covers a car completely. It deliberately
+/// does not when it *has* one — a laptop at a desk must never seize its own
+/// Wi-Fi radio. That leaves one gap: at a desk, pressing Connect on the phone
+/// has nothing to travel down, so nothing happens.
+///
+/// **Why over the ordinary network, and not a radio.** In exactly the situation
+/// where this is needed — the Mac has a network — the phone is almost always on
+/// that same network. So the request can travel the way anything else does, at
+/// whatever range that network covers, with no second radio to fail. In a car,
+/// where there is no shared network, this cannot be reached and does not need to
+/// be: the Mac is already hosting by then.
+///
+/// **It carries commands and nothing else, by construction.** A command is one
+/// byte. There is no length field, no payload and no framing, so traffic cannot
+/// travel this way even by mistake, and there is no shape for it to grow into.
+public enum ControlCommand: UInt8, Sendable, CaseIterable, Equatable {
+
+    /// Start hosting the access point.
+    case raiseAccessPoint = 0x01
+
+    public var encoded: Data { Data([rawValue]) }
+
+    /// Decodes a received value, rejecting anything that is not exactly one
+    /// known byte.
+    ///
+    /// Strict on length as well as value: accepting a longer write would make
+    /// this a data path, which is the one thing it must never become.
+    public static func decode(_ data: Data) -> ControlCommand? {
+        guard data.count == 1 else { return nil }
+        return ControlCommand(rawValue: data[data.startIndex])
+    }
+}
+
+public enum ControlChannel {
+    /// Advertised by the Mac, browsed for by the phone.
+    ///
+    /// Deliberately **not** `UpLinkIdentifiers.bonjourServiceType`. That one
+    /// runs the other way — the phone advertises it and the Mac browses — and
+    /// sharing a type between two services pointing in opposite directions is
+    /// how a device ends up answering itself.
+    public static let serviceType = "_uplinkctl._tcp"
+}

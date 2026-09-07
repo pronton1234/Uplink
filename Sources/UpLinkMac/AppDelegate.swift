@@ -23,6 +23,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private let model = MenuBarModel()
     private let accessPoint = AccessPointHost()
+    private var control: ControlListener?
     /// Last known access-point state, refreshed off the main thread. The menu
     /// is rebuilt on every open, and asking the helper synchronously there
     /// would block the menu on an XPC round trip.
@@ -105,6 +106,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self?.noNetworkStreak = 0
             }
         }
+
+        // THE ONE THING THE PHONE CANNOT DO FOR ITSELF.
+        //
+        // The failsafe covers a car, where the Mac is alone and hosts unasked.
+        // It deliberately stays silent at a desk, where the Mac has a network
+        // and seizing the radio would be wrong — which left pressing Connect on
+        // the phone with nothing to travel down, and the phone waiting for a
+        // network that was never going to appear.
+        //
+        // This is that missing path, over the network the two already share. A
+        // person asking is exactly the case where taking the radio is correct,
+        // so it is not gated the way the automatic triggers are.
+        let control = ControlListener { [weak self] command in
+            guard let self else { return }
+            switch command {
+            case .raiseAccessPoint:
+                // Clears an earlier Stop: someone asking now outranks a switch
+                // flipped hours ago about a different situation.
+                accessPointStoppedByUser = false
+                logAccessPoint.error("the phone asked us to host")
+                hostAccessPointIfNeeded()
+            }
+        }
+        control.start()
+        self.control = control
 
         // A SESSION ENDING RE-ARMS THE GUARD that stops hosting when the phone
         // does not come back.

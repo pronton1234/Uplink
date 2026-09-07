@@ -78,10 +78,17 @@ final class ControlClient: NSObject, @unchecked Sendable {
             PhoneDiagnosticLog.shared.write("control: phone reports no Wi-Fi — trying anyway")
         }
 
-        // A phone with no local address has only the two direct dials to make,
-        // and they fail fast. Waiting the full budget for them is dead time in
-        // front of a button someone just pressed.
-        let budget = local == nil ? min(timeoutSeconds, 3) : timeoutSeconds
+        // THE FULL BUDGET WHEN THERE IS NO NETWORK, which is the opposite of
+        // what this did a moment ago.
+        //
+        // It used to cut the wait to three seconds on the reasoning that a
+        // phone with no address has only the two direct dials to make and they
+        // fail fast. That stopped being true the moment the browse became
+        // peer-to-peer: with no shared network AWDL is the *only* route left,
+        // it is discovery rather than a dial, and three seconds is not enough
+        // for it. Cutting the budget would have disabled the one route added to
+        // fix this exact case.
+        let budget = timeoutSeconds
 
         return await withCheckedContinuation { continuation in
             queue.async { [self] in
@@ -160,14 +167,29 @@ final class ControlClient: NSObject, @unchecked Sendable {
         }
     }
 
+    /// Parameters that can find a Mac this phone shares no network with.
+    ///
+    /// `includePeerToPeer` is AWDL, the link AirDrop uses. It needs the Wi-Fi
+    /// radio on and nothing else — no access point, no shared network, no
+    /// pairing, no account — which is why it is the only one of the four routes
+    /// that works when the phone is on no network at all. The radio has to be on
+    /// regardless, since the phone cannot join the Mac's hosted network without
+    /// it, so this costs nothing the product did not already require.
+    private static var peerToPeer: NWParameters {
+        let parameters = NWParameters.tcp
+        parameters.includePeerToPeer = true
+        return parameters
+    }
+
     private func startBrowsing(sending command: ControlCommand) {
         let browser = NWBrowser(
-            for: .bonjour(type: ControlChannel.serviceType, domain: nil), using: .tcp
+            for: .bonjour(type: ControlChannel.serviceType, domain: nil),
+            using: Self.peerToPeer
         )
         browser.browseResultsChangedHandler = { [weak self] results, _ in
             guard let self, let first = results.first else { return }
             self.log.error("control: bonjour found a Mac")
-            self.connect(to: first.endpoint, sending: command)
+            self.connect(to: first.endpoint, sending: command, using: Self.peerToPeer)
         }
         // Watched, because a denial is otherwise silent and reads exactly like
         // "there is no Mac here" — a permission nobody granted looking like a
@@ -200,10 +222,20 @@ final class ControlClient: NSObject, @unchecked Sendable {
         )
     }
 
+    /// - Parameter parameters: peer-to-peer for a Bonjour result, plain TCP for
+    ///   an address. A result found over AWDL has to be **dialled** over AWDL
+    ///   too, or the connection looks for an IP path that, in the case this
+    ///   exists for, does not exist. The address routes do not get it: they are
+    ///   IP by definition, and a sweep is two hundred and fifty four
+    ///   connections at once — not something to bring a peer-to-peer link up
+    ///   for.
     private func connect(
-        to endpoint: NWEndpoint, sending command: ControlCommand, remembering host: String? = nil
+        to endpoint: NWEndpoint,
+        sending command: ControlCommand,
+        remembering host: String? = nil,
+        using parameters: NWParameters = .tcp
     ) {
-        let connection = NWConnection(to: endpoint, using: .tcp)
+        let connection = NWConnection(to: endpoint, using: parameters)
         connections.append(connection)
 
         connection.stateUpdateHandler = { [weak self] state in

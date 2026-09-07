@@ -192,17 +192,17 @@ public enum PhoneScreenResolver {
         } else if unanswered >= unansweredBeforeAdvice, reach == .noAnswer {
             detail = "Your Mac isn't answering on this Wi-Fi. Check UpLink is running on it, and that Settings › UpLink › Local Network is on."
         } else if reach == .noSharedNetwork {
-            // BOTH HALVES, because the phone cannot tell which it is looking at
-            // and only one of them resolves itself.
+            // NAMES THE RADIO, NOT THE NETWORK, and the distinction is the
+            // whole point of the peer-to-peer route.
             //
-            // With no network of its own the Mac raises its access point
-            // unasked, which is the car and needs nothing from anybody. With a
-            // network of its own it deliberately never does — a laptop at a
-            // desk must not seize its own Wi-Fi radio — so there the wait is
-            // infinite and the only thing that ends it is putting the two on
-            // the same network. Saying only the first half left someone at a
-            // desk waiting for something that was never coming.
-            detail = "This phone isn't on any Wi-Fi, so it can't ask your Mac directly. If your Mac has no internet it starts its own network within about 30 seconds — otherwise switch Wi-Fi on, so the two are on the same network."
+            // Being on no network is fine now: the Mac can be reached directly
+            // over AWDL. What cannot be worked around is the Wi-Fi *switch*
+            // being off, because that link needs the radio — and so does
+            // joining the network the Mac raises, so a phone with the radio off
+            // could never have bridged anyway. That makes it the one thing
+            // worth asking the user for, and the earlier wording asked for the
+            // wrong thing.
+            detail = "This phone isn't on any Wi-Fi. UpLink can still reach your Mac directly, but the Wi-Fi switch has to be on — it doesn't have to be joined to anything."
         } else {
             detail = "Your Mac has been asked to start its network, and this keeps asking until it does. You can lock your phone."
         }

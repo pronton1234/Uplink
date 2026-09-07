@@ -2137,3 +2137,54 @@ same network.
 
 **Rule this encodes.** "Waiting" is a promise. When the thing being waited for
 cannot arrive without the user doing something, saying so is the feature.
+
+## The button could not work with the phone on no network, 2026-09-07
+
+Four routes to the Mac and every one of them was IP: the hosted gateway, the
+remembered address, the subnet sweep, and ordinary Bonjour. All four need the
+two devices to already share a network. With the Mac on its own Wi-Fi and the
+phone on none — the desk case, tested at 12:14 — there was no medium at all, and
+no amount of retrying creates one. The Mac's log for the period has 1,455 lines
+and not one from `ap` or `control`.
+
+The three candidate media were checked rather than assumed:
+
+- **Bluetooth** — the only radio an iOS app can use to reach a Mac with no
+  shared network, and deliberately removed from this product.
+- **Wi-Fi Aware**, new in iOS 26 — the framework ships on both SDKs, but
+  compiling against it gives `'WAPairedDevice' is unavailable in macOS`. Apple
+  supports iPhone-to-accessory only. Dead end.
+- **`NWParameters.includePeerToPeer`** — AWDL, the link AirDrop uses. Needs the
+  Wi-Fi radio on and nothing else: no access point, no shared network, no
+  pairing, no account, no server, no second radio.
+
+AWDL had been rejected once already, on the grounds that its range through a car
+boot is unmeasured and this repository records an AWDL link dying inside a
+minute at zero active sockets. Both objections are about carrying a **session**.
+This carries one byte and closes, at the range of somebody pressing a button —
+and in a car it is not needed at all, because the Mac has no network there and
+raises its access point unasked.
+
+It also asks for nothing new: the phone cannot join the network the Mac raises
+without the Wi-Fi radio on, so "radio on, joined to nothing" was already the
+floor. What AWDL removes is the requirement to be on the *same* network.
+
+Two details that would each have silently disabled it:
+
+- **The dial has to be peer-to-peer as well as the browse.** A result found over
+  AWDL and then dialled with ordinary parameters looks for an IP path that, in
+  the case this exists for, does not exist. The address routes deliberately do
+  not get it — they are IP by definition, and a sweep is 254 connections at once.
+- **The budget had to grow, not shrink.** `send` cut its wait to three seconds
+  when the phone reported no address, reasoning that only the fast direct dials
+  remained. That stopped being true the moment the browse became the only route
+  left: AWDL is discovery, not a dial, and three seconds would have disabled the
+  very route added to fix this.
+
+The screen now asks for the one thing nothing can work around — the Wi-Fi
+*switch* being on — rather than for a shared network, which is no longer needed.
+
+**Rule this encodes.** When something is impossible, say which medium is
+missing, then go and check whether the platform has since grown one. Two of the
+three candidates here were settled by compiling against them, not by recalling
+what was true last year.

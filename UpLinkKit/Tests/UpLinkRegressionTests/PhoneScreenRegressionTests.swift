@@ -135,23 +135,24 @@ struct PhoneScreenRegressionTests {
 @Suite("Regression: a wait that will never end says so")
 struct NoSharedNetworkRegressionTests {
 
-    /// The half that was missing. A Mac with a network of its own never hosts
-    /// unasked, by design, so at a desk this wait is infinite and the only
-    /// thing that ends it is putting the two devices on one network.
-    @Test("no shared network names the thing the user can actually do")
+    /// Names the RADIO, not the network. Being on no network is fine — the
+    /// peer-to-peer route reaches the Mac without one. The Wi-Fi switch being
+    /// off is the one thing nothing can work around, because joining the
+    /// network the Mac raises needs the radio too.
+    @Test("no shared network asks for the one thing that cannot be worked around")
     func namesTheAction() {
         let screen = PhoneScreenResolver.screen(condition: .listening, reach: .noSharedNetwork)
-        let detail = screen.detail ?? ""
-        #expect(detail.contains("Wi-Fi"))
-        #expect(detail.lowercased().contains("same network"))
+        let detail = (screen.detail ?? "").lowercased()
+        #expect(detail.contains("wi-fi"))
+        #expect(detail.contains("switch has to be on"))
     }
 
-    /// And keeps the half that was already right, because in a car it is the
-    /// whole answer and nothing is wrong.
-    @Test("and still says the Mac starts on its own when it is alone")
-    func keepsTheCarCase() {
+    /// And must NOT ask for a shared network, which is what it used to ask for
+    /// and is no longer required.
+    @Test("and does not ask for a shared network any more")
+    func doesNotDemandASharedNetwork() {
         let screen = PhoneScreenResolver.screen(condition: .listening, reach: .noSharedNetwork)
-        #expect(screen.detail?.contains("30 seconds") == true)
+        #expect(screen.detail?.lowercased().contains("same network") != true)
     }
 
     /// Never a dead end: whatever it says, there is something to press.

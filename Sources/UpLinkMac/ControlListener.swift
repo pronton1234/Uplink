@@ -45,8 +45,36 @@ final class ControlListener: NSObject, @unchecked Sendable {
                 // look". A known port gives it two routes that need no
                 // discovery at all — the gateway of the network we host, and
                 // whatever address it last reached us on.
+                // PEER TO PEER, so a phone that is on no network at all can
+                // still reach this Mac.
+                //
+                // This is the gap that made "press the button and it hosts"
+                // impossible at a desk. Every other route needs the two devices
+                // to already share a network: the hosted gateway, the remembered
+                // address and the subnet sweep are all IP, and ordinary Bonjour
+                // rides the same link. With the Mac on its own Wi-Fi and the
+                // phone on none, there was no medium, and no amount of retrying
+                // creates one.
+                //
+                // `includePeerToPeer` is AWDL — the link AirDrop uses. It needs
+                // the Wi-Fi radio on and nothing else: no access point, no
+                // shared network, no pairing, no account, no second radio. The
+                // radio has to be on regardless, because the phone cannot join
+                // the network this Mac raises without it, so this asks for
+                // nothing the product did not already require.
+                //
+                // It was rejected once as a *data* bearer, on the grounds that
+                // its range through a car boot is unmeasured and this repository
+                // has recorded an AWDL link dying inside a minute at zero
+                // active sockets. Both objections are about carrying a session.
+                // This carries one byte and closes, at the range of somebody
+                // pressing a button, and in a car it is not needed at all — the
+                // Mac has no network there and raises its access point unasked.
+                let parameters = NWParameters.tcp
+                parameters.includePeerToPeer = true
+
                 let listener = try NWListener(
-                    using: .tcp,
+                    using: parameters,
                     on: NWEndpoint.Port(rawValue: ControlChannel.port) ?? .any
                 )
                 listener.service = NWListener.Service(

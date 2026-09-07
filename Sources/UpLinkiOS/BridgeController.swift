@@ -416,11 +416,27 @@ final class BridgeController {
     /// what makes a FIRST pairing possible — the Mac has to be able to reach
     /// something before any pairing exists, so the listener must come up
     /// unpaired and refuse every handshake until a code is typed.
+    /// Set the instant a start begins, and the only thing the guard consults.
+    ///
+    /// **`startStep` could not do this job, and that is why three join loops
+    /// ran at once.** It was set after `await prepare()`, so between the guard
+    /// and the assignment there was a suspension point, and every caller that
+    /// arrived during it passed the guard. The phone's log shows the result
+    /// plainly: attempts 12, 14 and 15 of three separate twenty-attempt loops
+    /// interleaved in the same second, hammering
+    /// `NEHotspotConfigurationManager` into `NEHotspotConfigurationError` 8 and
+    /// 11 until nothing could join at all. Tapping repeatedly was not the only
+    /// source; foregrounding the app calls `connectIfReady` too.
+    ///
+    /// Checked and set with no `await` between, which is the whole point.
+    private var isStarting = false
+
     func startBridge() async {
-        // ONE TAP AT A TIME. Re-tapping while a request is in flight used to
-        // start a second join racing the first; the screen gave no sign the
-        // first had gone anywhere, so re-tapping was the reasonable thing to do.
-        guard !startStep.isBusy else { return }
+        // ONE START AT A TIME, decided before anything can suspend.
+        guard !isStarting, !startStep.isBusy else { return }
+        isStarting = true
+        defer { isStarting = false }
+
         userTurnedOff = false
         unansweredAttempts = 0
         do {
@@ -476,7 +492,7 @@ final class BridgeController {
                     // for the access point to appear. The old no-doorbell path
                     // allowed two attempts — about four seconds — and would
                     // have failed almost every time.
-                    try await joinWithRetry(passphrase: password, attempts: 20) { [weak self] in
+                    let joined = try await joinWithRetry(passphrase: password, attempts: 20) { [weak self] in
                         // TURN OFF HAS TO STOP A START IN PROGRESS. The screen
                         // offers Turn Off throughout a start — it is the only
                         // control there — and it used to cancel the poll and the
@@ -484,7 +500,9 @@ final class BridgeController {
                         // forty seconds and then brought the tunnel up anyway.
                         self?.userTurnedOff == false
                     }
-                    diagnostics.write("join: OK (prefix \(AccessPointCredentials.ssidPrefix))")
+                    diagnostics.write(joined
+                        ? "join: OK (prefix \(AccessPointCredentials.ssidPrefix))"
+                        : "join: abandoned before it succeeded")
                 } catch {
                     // Written where it can be read back. A join that fails
                     // silently leaves the phone off the network entirely while
@@ -652,17 +670,24 @@ final class BridgeController {
     ///   seconds does not notice the bridge coming up in second three, so the
     ///   phone went on joining a network it was already on and the screen went
     ///   on saying "joining" over a live session.
+    /// - Returns: whether the phone actually joined. **`false` means abandoned,
+    ///   not joined**, and the difference mattered: the early return used to be
+    ///   indistinguishable from success, so the caller logged "joined the Mac's
+    ///   network" and carried on to bring the tunnel up over a network it was
+    ///   not on. The phone's log has one at 12:15:09, four seconds after the
+    ///   user had switched the whole thing off.
+    @discardableResult
     private func joinWithRetry(
         passphrase: String,
         attempts: Int,
         whileWorthTrying: () -> Bool = { true }
-    ) async throws {
+    ) async throws -> Bool {
         var lastError: Error?
         for attempt in 1 ... max(1, attempts) {
-            guard whileWorthTrying() else { return }
+            guard whileWorthTrying() else { return false }
             do {
                 try await AccessPointJoin.join(passphrase: passphrase)
-                return
+                return true
             } catch {
                 lastError = error
                 // Only worth retrying while the network might still be
@@ -746,7 +771,11 @@ final class BridgeController {
     }
 
     private func reachForTheMac() async {
-        guard !userTurnedOff, case .waitingForMac = state, !startStep.isBusy else { return }
+        guard !isStarting, !userTurnedOff, case .waitingForMac = state, !startStep.isBusy else {
+            return
+        }
+        isStarting = true
+        defer { isStarting = false }
         guard let password = networkPassword else { return }
         if let lastMacAsk, Date().timeIntervalSince(lastMacAsk) < Self.reAskInterval { return }
         lastMacAsk = Date()
@@ -760,7 +789,7 @@ final class BridgeController {
 
         startStep = .joiningNetwork
         do {
-            try await joinWithRetry(passphrase: password, attempts: 20) { [weak self] in
+            let joined = try await joinWithRetry(passphrase: password, attempts: 20) { [weak self] in
                 guard let self else { return false }
                 // The bridge forming is the whole point of this loop. Carrying
                 // on after it has formed is what left "Joining its network…" on
@@ -768,7 +797,7 @@ final class BridgeController {
                 if case .connected = self.state { return false }
                 return !self.userTurnedOff
             }
-            diagnostics.write("re-ask: joined the Mac's network")
+            diagnostics.write(joined ? "re-ask: joined the Mac's network" : "re-ask: abandoned")
         } catch {
             diagnostics.write("re-ask: join failed — \(error)")
         }

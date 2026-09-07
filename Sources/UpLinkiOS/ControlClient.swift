@@ -58,13 +58,30 @@ final class ControlClient: NSObject, @unchecked Sendable {
     ///   action the user is waiting on. The direct routes answer in
     ///   milliseconds when they work; the budget is for discovery and the sweep.
     func send(_ command: ControlCommand, timeoutSeconds: TimeInterval = 8) async -> ControlOutcome {
-        // ANSWERED WITHOUT DIALLING, when there is provably nothing to dial.
-        // This is the normal case in a car and it is not a failure.
-        guard let local = LocalInterface.wifiIPv4() else {
-            log.error("control: this phone has no Wi-Fi, so there is no path to the Mac")
-            PhoneDiagnosticLog.shared.write("control: phone not on Wi-Fi — no path to the Mac")
-            return .noSharedNetwork
+        // NOT A GATE. This used to return here without dialling anything when
+        // the phone reported no Wi-Fi address, on the reasoning that there is
+        // then provably nothing to dial.
+        //
+        // The reasoning is right and the code was still wrong: it made one
+        // reading of one interface the single point of failure for all four
+        // routes. If `LocalInterface` is ever wrong — an address not assigned
+        // yet, an interface between states, a future iOS that names things
+        // differently — every route is disabled at once and the phone reports
+        // "no path to the Mac" without having tried to find one.
+        //
+        // So the reading only decides how long to wait and what to call the
+        // silence. The direct dials cost milliseconds when there is no network;
+        // they are not worth refusing to make.
+        let local = LocalInterface.wifiIPv4()
+        if local == nil {
+            log.error("control: this phone reports no Wi-Fi — trying the direct routes anyway")
+            PhoneDiagnosticLog.shared.write("control: phone reports no Wi-Fi — trying anyway")
         }
+
+        // A phone with no local address has only the two direct dials to make,
+        // and they fail fast. Waiting the full budget for them is dead time in
+        // front of a button someone just pressed.
+        let budget = local == nil ? min(timeoutSeconds, 3) : timeoutSeconds
 
         return await withCheckedContinuation { continuation in
             queue.async { [self] in
@@ -87,13 +104,20 @@ final class ControlClient: NSObject, @unchecked Sendable {
 
                 let work = DispatchWorkItem { [self] in
                     log.error("control: no route to the Mac answered")
-                    PhoneDiagnosticLog.shared.write(
-                        "control: on \(local.ip), swept \(local.netmask) — nothing answered"
-                    )
-                    finish(.noAnswer)
+                    if let local {
+                        PhoneDiagnosticLog.shared.write(
+                            "control: on \(local.ip), swept \(local.netmask) — nothing answered"
+                        )
+                        finish(.noAnswer)
+                    } else {
+                        PhoneDiagnosticLog.shared.write("control: no Wi-Fi and no direct route answered")
+                        // Named for what it is only once the direct routes have
+                        // actually been tried and failed.
+                        finish(.noSharedNetwork)
+                    }
                 }
                 timeout = work
-                queue.asyncAfter(deadline: .now() + timeoutSeconds, execute: work)
+                queue.asyncAfter(deadline: .now() + budget, execute: work)
 
                 // Routes 1 and 2: no discovery, usually instant.
                 dial(host: ControlChannel.hostedGateway, sending: command)
@@ -104,8 +128,11 @@ final class ControlClient: NSObject, @unchecked Sendable {
                 // Route 3: finds an address nobody knows — when it is allowed to.
                 startBrowsing(sending: command)
 
-                // Route 4: finds it when route 3 is not allowed to.
-                startSweep(from: local, sending: command, generation: generation)
+                // Route 4: finds it when route 3 is not allowed to. Needs an
+                // address of our own to know which addresses to try.
+                if let local {
+                    startSweep(from: local, sending: command, generation: generation)
+                }
             }
         }
     }

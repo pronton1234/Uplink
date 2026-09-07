@@ -17,12 +17,12 @@ radio, so the carrier sees app data with the phone's own TTL and APN.
 | Area | State |
 | --- | --- |
 | Wireless bearer (Mac-hosted access point) | **Verified on hardware 2026-08-21** — 156.46 Mbps down, 36.55 Mbps up, 4.33 ms to destination |
-| Bluetooth LE control channel | **Verified** — the phone raises the Mac's access point while that network is down |
+| Self-hosting when alone | **Verified** — the Mac raises its own access point 20–30 s after losing its network, and never while it has one |
 | Traffic carried | **Verified** — 277 flows in one session across Chrome, Discord, Firefox, VS Code, Notion, Claude; IPv4 and IPv6 |
 | Cellular egress | **Verified** — carrier address, not the local ISP |
 | Range | **Verified in a car** on a 2.4 GHz channel, Mac in the boot, phone in the front seat |
 | Pairing crypto, Keychain storage | Done, verified on hardware |
-| Multiplexer, framing, flow control | Done — 418 tests, 78 suites |
+| Multiplexer, framing, flow control | Done — 430 tests, 80 suites |
 | Reconnect, stranding guards | Done, verified |
 | Sustained multi-hour operation | Not yet measured |
 
@@ -37,8 +37,8 @@ Throughput was measured with `scripts/throughput-test.sh` against
 Mac                                            iPhone
 ┌──────────────────────────────────┐          ┌────────────────────────────┐
 │ UpLinkMac (menu bar)             │          │ UpLinkiOS (SwiftUI)        │
-│  ├─ AccessPointBeacon  ◄─── BLE ─┼──────────┼─► AccessPointRemote        │
-│  │    one command byte           │          │     "raise" / "lower"      │
+│  ├─ SelfHostPolicy               │          │                            │
+│  │    hosts when alone           │          │                            │
 │  ├─ AccessPointHost ──XPC──┐     │          │                            │
 │  └─ MenuBarModel           │     │          │ UpLinkTunnelExtension      │
 │       announces peer       │     │          │  NEPacketTunnelProvider    │
@@ -61,10 +61,10 @@ Mac                                            iPhone
 | Target | Kind | Responsibility |
 | --- | --- | --- |
 | `UpLinkKit` | SwiftPM library | Everything with correctness risk: framing, multiplexer, pairing, capture policy, lease parsing, bearer rules. Pure Swift, testable without hardware. |
-| `UpLinkMac` | menu bar app | Owns the beacon, the helper client, peer announcement, and the UI. Unsandboxed. |
+| `UpLinkMac` | menu bar app | Owns the hosting decision, the helper client, peer announcement, and the UI. Unsandboxed. |
 | `UpLinkHelper` | root LaunchDaemon | The only component that can drive Internet Sharing. Reached over XPC. |
 | `UpLinkProxyExtension` | system extension | Two providers: the transparent proxy that captures flows, and the route tunnel that gives the Mac a default route and resolvers. |
-| `UpLinkiOS` | iOS app | Joins the Mac's network, rings the BLE doorbell, drives the tunnel. |
+| `UpLinkiOS` | iOS app | Joins the Mac's network and drives the tunnel. |
 | `UpLinkTunnelExtension` | iOS network extension | Hosts the listener and the cellular dialer. Survives backgrounding and lock. |
 
 ---
@@ -101,23 +101,27 @@ underneath it and drop every client. The pin follows *intent* — set before the
 raise call, not after the interface appears — because during startup the
 interface does not exist yet.
 
-### 2. The phone asks for it over Bluetooth
+### 2. Nobody has to ask
 
-Starting the access point cannot travel over the access point: the phone's only
-path to the Mac is the network being asked for.
+There is no control channel. Starting the access point cannot travel over the
+access point, because the phone's only path to the Mac is the network being
+asked for.
 
-`AccessPointBeacon` (macOS, `CBPeripheralManager`) advertises a service whose
-one writable characteristic accepts a **single byte**. `RemoteCommand.decode`
-rejects anything that is not exactly one known byte — there is no length field,
-no payload, and no framing, so the channel cannot become a data path.
-Advertising stops entirely while a session is live.
+`SelfHostPolicy` resolves it by removing the question. The Mac hosts when it has
+**no network of its own to lose** — a car — and stays silent when it has one — a
+desk. Nothing is transmitted, so nothing has a range to fail at.
 
-BLE is 2.4 GHz and short-range; the bridge is a separate Wi-Fi association. They
-do not contend for the same airtime, and no traffic ever crosses BLE.
+The decision is deliberately slow to trust and quick to abandon. Three
+consecutive checks ten seconds apart — a twenty-second span, deciding within
+thirty — because hosting takes the Wi-Fi radio and therefore **destroys the
+evidence for its own trigger**: once it starts, the Mac cannot see its own
+network and the check can never disagree with itself. One bad reading would
+latch it on permanently, and a lid closing produces exactly one. Any sight of a
+network resets the count, and a thirty-second grace after waking distrusts the
+interface list entirely.
 
-**The doorbell is an accelerator, not a dependency.** The Mac hosts on its own
-whenever it has no network of its own to lose — which is the case in a car — so
-a doorbell that cannot reach the boot costs nothing.
+At a desk, where hosting is suppressed, the menu bar starts it. The Mac is in
+arm's reach by definition.
 
 ### 3. The phone joins by prefix
 
@@ -285,7 +289,8 @@ xcrun devicectl device install app --device <udid> \
 ```
 
 After that: **open the app.** With a paired Mac and a stored password it
-connects on its own.
+connects on its own — the Mac is already hosting, because it has no network of
+its own, so there is nothing to start and nothing to touch on the Mac.
 
 ---
 
